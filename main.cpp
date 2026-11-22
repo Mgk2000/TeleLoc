@@ -82,32 +82,10 @@ void myMessageHandler(QtMsgType type, const QMessageLogContext &context, const Q
     default:;
     }
 }
-#if 0
-.int main(int argc, char *argv[])
-{
-    // 2. Регистрируем обработчик в самой первой строчке main()
-    qInstallMessageHandler(myMessageHandler);
-
-    // Принудительно включаем современный бэкэнд AAudio вместо OpenSL ES (из лога видно, что сейчас у вас OpenSL ES)
-    // Это само по себе может снизить количество аномалий вроде AudioRepeatStartStopCheck
-    qputenv("QT_ANDROID_AUDIO_BACKEND", "aaudio");
-
-    QGuiApplication app(argc, argv);
-
-    // ... ваш остальной код приложения ...
-    return app.exec();
-}
-#endif
 int main(int argc, char *argv[])
 {
-    // 2. Регистрируем обработчик в самой первой строчке main()
-    //qInstallMessageHandler(myMessageHandler);
-
-    // Принудительно включаем современный бэкэнд AAudio вместо OpenSL ES (из лога видно, что сейчас у вас OpenSL ES)
-    // Это само по себе может снизить количество аномалий вроде AudioRepeatStartStopCheck
-    //qputenv("QT_ANDROID_AUDIO_BACKEND", "aaudio");
-
     qDebug() << "@@@ main.cpp TeleLoc Started";
+    readJsonConfig();
 #ifdef WIN32
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);

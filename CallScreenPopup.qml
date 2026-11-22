@@ -145,7 +145,7 @@ Popup {
 
                     onValueModified: {
                         micLevel = value
-                        audioEngine.setMicLevel(value, true)
+                        audioEngine.setMicLevel(value, true, false)
                     }
                 }
             }
@@ -178,7 +178,7 @@ Popup {
 
                     onValueModified: {
                         callScreenPopup.speakerLevel = value
-                        audioEngine.setSpeakerLevel(value, true)
+                        audioEngine.setSpeakerLevel(value, true, false)
                     }
                 }
             }
@@ -494,8 +494,9 @@ Popup {
 
     onOpened: {
         handle.x = (sliderContainer.width - handle.width) / 2;
-        console.log("@@@sound Open call diialog")
-        audioEngine.initConfigLevels()
+        console.log("@@@sound QML1 Open call diialog mic=", callScreenPopup.micLevel)
+        //audioEngine.initConfigLevels()
+        console.log("@@@sound QML2 Open call diialog mic=", callScreenPopup.micLevel)
 
         micSpinBox.value = callScreenPopup.micLevel
         speakerSpinBox.value = callScreenPopup.speakerLevel

@@ -92,15 +92,16 @@ qt_add_qml_module(appTeleLoc
     QML_FILES Main.qml
     CallScreenPopup.qml
     RESOURCES
-        ringtone.wav
-        ringback.wav
-        busy.wav
+        ringtone.ogg
+        ringback.ogg
+        busy.ogg
         RESOURCES android/src/org/qtproject/example/appTeleLoc/TeleLocService.java
         RESOURCES android/src/org/qtproject/example/appTeleLoc/TeleLocWakeReceiver.java
         RESOURCES qtquickcontrols2.conf
         RESOURCES android/src/org/qtproject/example/appTeleLoc/TeleLocActivity.java
         QML_FILES SpinButton.qml
         QML_FILES GreenSpinBox.qml
+        RESOURCES android/src/org/qtproject/example/appTeleLoc/TeleLocCallService.java
 )
 
 # Прописываем только ПУБЛИЧНЫЕ заголовочные файлы Opus

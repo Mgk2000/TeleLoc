@@ -30,7 +30,7 @@ bool m_whistle;
 int m_whistleTicks;
 QJniObject audioManager;
 jint maxSpeakVolume, maxMusicVolume;
-jint VOICE_STREAM_TYPE, MUSIC_STREAM_TYPE;
+jint VOICE_STREAM_TYPE, MUSIC_STREAM_TYPE, RING_STREAM_TYPE;
 // Переменные вашего энергетического детектора
 long long m_yearlySampleSum = 0;    // Накопленная сумма модулей сэмплов за секунду
 
@@ -40,6 +40,10 @@ int m_cooldownSeconds = 0;  //
 int globalSpeakerLevel;
 bool useSpeakerPhone;
 //}
+static void setAndroidCallForegroundService(bool start);
+static void setAndroidSpeakerRoute(QJniObject &audioManager, bool useLoudspeaker);
+void saveAudio();
+void restoreAudio();
 //using namespace polipann;
 AudioEngine::AudioEngine(QObject *parent)
     : QObject(parent)
@@ -78,18 +82,23 @@ AudioEngine::~AudioEngine()
 
 void AudioEngine::startRecording(const QString &targetIp)
 {
-    initConfigLevels();
+    //initConfigLevels();
     qWarning() << "@@@sound startRecording write=" << m_writeToFile << "speaker=" << m_speakerLevel;
+    //saveAudio();
+    qDebug() << "@@@sound Syatem audio saved";
+
     setSpeakerVolumePercentage(true, m_speakerLevel, useSpeakerPhone);
     // Синхронизируем базовые флаги перед запуском
     m_worker->setWriteToFile(m_writeToFile);
     m_worker->setEchoTest(m_isEchoTestMode);
     m_worker->wasSound = false;
+    noSoundCounter = 0;
     speakerTimer.start();
 
     // Безопасно инициализируем и запускаем Oboe внутри контекста QThread
     QMetaObject::invokeMethod(m_worker, [this, targetIp]() {
             m_worker->initAudio(targetIp);
+            saveAudio();
             m_worker->startAudio();
         }, Qt::QueuedConnection);
 }
@@ -100,8 +109,8 @@ void AudioEngine::stop()
     QMetaObject::invokeMethod(m_worker, &AudioWorker::stopAudio, Qt::QueuedConnection);
     speakerTimer.stop();
     netEngine->closeCallDialog();
-
-    restoreLevels();
+    restoreAudio();
+    qDebug() << "@@@sound Syatem audio restored";
 }
 
 void AudioEngine::startWriteToFile()
@@ -141,7 +150,7 @@ void AudioEngine::setMicLevel(int level, bool save, bool sign)
         }, Qt::QueuedConnection);
 
     if (save)
-        saveConfigLevels();
+        saveConfigLevels(level, getSpeakerLevel());
     if (sign)
         emit remoteSetMicLevel(level);
 }
@@ -184,19 +193,24 @@ void AudioEngine::setRemoteSpeakerLevel(int newRemoteSpeakerLevel) { remoteSpeak
 int AudioEngine::getRemoteMicLevel() const { return remoteMicLevel; }
 void AudioEngine::setRemoteMicLevel(int newRemoteMicLevel) { remoteMicLevel = newRemoteMicLevel; }
 
-void AudioEngine::saveConfigLevels()
+void AudioEngine::saveConfigLevels(int mic, int speek)
 {
-    auto conf = readJsonConfig();
-    conf["mic_level"] = getMicLevel();
-    conf["speaker_level"] = getSpeakerLevel();
-    writeJsonConfig(conf);
-    qDebug() << "@@@sound SaveConfig mic=" << getMicLevel() << "speaker=" << getSpeakerLevel();
+    jsonConfig["mic_level"] = mic;
+    jsonConfig["speaker_level"] = speek;
+    saveConfig();
+    int mic1 = jsonConfig["mic_level"].toInt();
+    qDebug() << "@@@sound SaveConfig mic=" << mic << "mic1=" << mic1 <<"speaker=" << speek;
+    netEngine->synchronizeConfig();
+    QTimer::singleShot(500, qApp, [](){ debugConfig();});
 }
 void AudioEngine::initConfigLevels()
 {
-    auto conf = readJsonConfig();
-    int mic = conf["mic_level"].toInt(30);
-    int speak = conf["speaker_level"].toInt(30);
+    qWarning() << "@@@sound initConfigLevels()-----------------------------------------------------------------------";
+    debugConfig();
+    int mic = 80;
+    if (jsonConfig.contains("mic_level"))
+        mic=jsonConfig["mic_level"].toInt(65);
+    int speak = jsonConfig["speaker_level"].toInt(30);
     setMicLevel(mic, false, true);
     setSpeakerLevel(speak, false, true);
     qDebug() << "@@@sound init mic=" << mic << "speak=" << speak;
@@ -225,16 +239,21 @@ void AudioEngine::onSpeakerTick()
             else m_whistleTicks++;*/
         }
     else {
-        //qDebug() << "@@@sound audio data=" << m_worker->speakerDataCount << m_sampleCounter  << (int)(m_autoVolumeAttenuator *100) << maxSpeakVolume << maxMusicVolume;
+        qDebug() << "@@@sound audio data=" << m_worker->speakerDataCount << m_sampleCounter  << (int)(m_autoVolumeAttenuator *100) << maxSpeakVolume << maxMusicVolume;
         /*if (m_speakerLevel < m_maxNoWhistleLevel) {
                 m_speakerLevel += 5;
                 setSpeakerLevel(m_speakerLevel, true, true);
                 m_whistleTicks = 0;
         }*/
+
+        if (m_sampleCounter)
+            noSoundCounter = 0;
+        else  {
+            noSoundCounter ++;
+            if (noSoundCounter >=1000)
+            this->stop();
+        }
     }
-    //if (m_worker->wasSound && !m_worker->speakerDataCount) {
-    //    this->stop();
-    //}
     m_worker->speakerDataCount = 0;
     m_sampleCounter = 0;
     emit showAttenuator(m_autoVolumeAttenuator * 100);
@@ -244,9 +263,8 @@ void AudioEngine::saveAttenuatedSpeakerLevel(float l)
 {
     int level = l;
     l = l /5 * 5;
-    auto conf = readJsonConfig();
-    conf["speaker_level"] = level;
-    writeJsonConfig(conf);
+    jsonConfig["speaker_level"] = level;
+    saveConfig();
     qDebug() << "@@@sound AttenuatedSpeaker" << level;
 }
 
@@ -271,6 +289,487 @@ AudioWorker::~AudioWorker()
     stopAudio();
 }
 
+bool AudioWorker::isRunning()
+{
+    return !!m_udpSender;
+}
+
+#ifdef Q_OS_ANDROID
+static QJniObject s_aecObject;
+static QJniObject s_nsObject;
+#endif
+
+void AudioWorker::setAndroidVoipMode(bool enable, int audioSessionId)
+{
+#ifdef Q_OS_ANDROID
+    qWarning() << "@@@sound setAndroidVoipMode init. Enable:" << enable << "SessionID:" << audioSessionId;
+    QJniEnvironment env;
+    if (!env.isValid()) return;
+
+    QJniObject context = QNativeInterface::QAndroidApplication::context();
+    if (!context.isValid()) return;
+
+    QJniObject audioServiceString = QJniObject::getStaticObjectField(
+        "android/content/Context", "AUDIO_SERVICE", "Ljava/lang/String;");
+    if (!audioServiceString.isValid()) return;
+
+    QJniObject audioManager = context.callObjectMethod(
+        "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", audioServiceString.object());
+    if (!audioManager.isValid()) return;
+
+    // 1. Переключаем режим связи и маршрут динамика только при первичном старте (sessionId == 0) или при выключении
+    if (!enable || audioSessionId == 0) {
+        int mode = enable ? 3 : 0; // 3 = MODE_IN_COMMUNICATION, 0 = MODE_NORMAL
+        audioManager.callMethod<void>("setMode", "(I)V", mode);
+
+        // Современная маршрутизация для Android 12+ (API 31+)
+        if (QNativeInterface::QAndroidApplication::sdkVersion() >= 31) {
+            if (enable) {
+                QJniObject devicesList = audioManager.callObjectMethod(
+                    "getAvailableCommunicationDevices", "()Ljava/util/List;");
+                if (devicesList.isValid()) {
+                    jint count = devicesList.callMethod<jint>("size", "()I");
+                    for (jint i = 0; i < count; ++i) {
+                        QJniObject deviceInfo = devicesList.callObjectMethod(
+                            "get", "(I)Ljava/lang/Object;", i);
+                        if (deviceInfo.isValid()) {
+                            // 2 = AudioDeviceInfo.TYPE_BUILTIN_SPEAKER (основной громкий динамик)
+                            jint type = deviceInfo.callMethod<jint>("getType", "()I");
+                            if (type == 2) {
+                                jboolean ok = audioManager.callMethod<jboolean>(
+                                    "setCommunicationDevice",
+                                    "(Landroid/media/AudioDeviceInfo;)Z",
+                                    deviceInfo.object());
+                                qDebug() << "@@@sound setCommunicationDevice(SPEAKER) result:" << ok;
+                                break;
+                            }
+                        }
+                    }
+                }
+            } else {
+                audioManager.callMethod<void>("clearCommunicationDevice", "()V");
+            }
+        }
+
+        // Дублируем для совместимости со старыми версиями Android
+        audioManager.callMethod<void>("setSpeakerphoneOn", "(Z)V", static_cast<jboolean>(enable));
+
+        // При включении выводим системную громкость потока звонка (0 = STREAM_VOICE_CALL) на максимум
+        if (enable) {
+            jint maxVoiceVol = audioManager.callMethod<jint>("getStreamMaxVolume", "(I)I", 0);
+            if (maxVoiceVol > 0) {
+                audioManager.callMethod<void>("setStreamVolume", "(III)V", 0, maxVoiceVol, 0);
+            }
+        }
+    }
+
+    // 2. Привязка аппаратного эхоподавления (AEC) при наличии реального audioSessionId
+    if (enable && audioSessionId > 0) {
+        if (s_aecObject.isValid()) {
+            s_aecObject.callMethod<void>("release", "()V");
+            s_aecObject = QJniObject();
+        }
+        if (s_nsObject.isValid()) {
+            s_nsObject.callMethod<void>("release", "()V");
+            s_nsObject = QJniObject();
+        }
+
+        jboolean aecAvailable = QJniObject::callStaticMethod<jboolean>(
+            "android/media/audiofx/AcousticEchoCanceler", "isAvailable", "()Z");
+        qDebug() << "@@@sound Hardware AEC available:" << aecAvailable;
+
+        if (aecAvailable) {
+            s_aecObject = QJniObject::callStaticObjectMethod(
+                "android/media/audiofx/AcousticEchoCanceler",
+                "create",
+                "(I)Landroid/media/audiofx/AcousticEchoCanceler;",
+                static_cast<jint>(audioSessionId)
+                );
+
+            if (s_aecObject.isValid()) {
+                jint result = s_aecObject.callMethod<jint>("setEnabled", "(Z)I", true);
+                qDebug() << "@@@sound Hardware AEC binding result:" << (result == 0 ? "SUCCESS" : "ERROR");
+            }
+        }
+    } else if (!enable) {
+        if (s_aecObject.isValid()) {
+            s_aecObject.callMethod<void>("release", "()V");
+            s_aecObject = QJniObject();
+        }
+        if (s_nsObject.isValid()) {
+            s_nsObject.callMethod<void>("release", "()V");
+            s_nsObject = QJniObject();
+        }
+    }
+
+    if (env->ExceptionCheck()) {
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+    }
+
+    qDebug() << "@@@sound setAndroidVoipMode finished successfully";
+#else
+    Q_UNUSED(enable);
+    Q_UNUSED(audioSessionId);
+#endif
+}
+
+void AudioWorker::setSpeakerLevel(int l)
+{
+    m_speakerLevel = l;
+    setSpeakerVolumePercentage(true, l, true);
+    netEngine->synchronizeConfig();
+}
+void AudioWorker::onReadyReadUdp()
+{
+    if (!m_udpReceiver) return;
+
+    while (m_udpReceiver->hasPendingDatagrams()) {
+        QByteArray compressedChunk;
+        QHostAddress senderAddress;
+        quint16 senderPort;
+
+        compressedChunk.resize(static_cast<int>(m_udpReceiver->pendingDatagramSize()));
+        m_udpReceiver->readDatagram(compressedChunk.data(), compressedChunk.size(), &senderAddress, &senderPort);
+        if (compressedChunk.isEmpty()) continue;
+
+        speakerDataCount++;
+        wasSound = true;
+
+        if (m_isEchoTestMode && m_udpSender) {
+            m_udpSender->writeDatagram(compressedChunk, senderAddress, 28002);
+            continue;
+        }
+
+        QByteArray pcmChunk;
+        int maxFrameSize = 960;
+        pcmChunk.resize(maxFrameSize * sizeof(short));
+
+        if (m_opusDecoder) {
+            int decodedSamples = opus_decode(
+                reinterpret_cast<OpusDecoder*>(m_opusDecoder),
+                reinterpret_cast<const unsigned char*>(compressedChunk.constData()),
+                compressedChunk.size(),
+                reinterpret_cast<short*>(pcmChunk.data()),
+                maxFrameSize,
+                0
+                );
+
+            if (decodedSamples > 0) {
+                pcmChunk.resize(decodedSamples * sizeof(short));
+                if (m_writeToFile) {
+                    openFiles();
+                    m_unixFileReceiverNet.write(pcmChunk);
+                    m_unixSizeReceiverNet += pcmChunk.size();
+                }
+            } else {
+                continue;
+            }
+        } else {
+            continue;
+        }
+
+        int samplesCount = pcmChunk.size() / sizeof(short);
+        short *pcmPtr = reinterpret_cast<short*>(pcmChunk.data());
+
+        // Замер пиковой громкости для шкалы интерфейса и накопление энергии сигнала
+        int maxAmp = 0;
+        for (int i = 0; i < samplesCount; ++i) {
+            int sample = pcmPtr[i];
+            if (sample < 0) sample = -sample;
+            if (sample > maxAmp) maxAmp = sample;
+
+            if (m_preventWhistle) {
+                m_yearlySampleSum += sample;
+                m_sampleCounter++;
+            }
+        }
+
+        int currentVolume = (maxAmp * 100) / 32767;
+        emit speakerVolumeMeasured(currentVolume);
+
+        // Проверка энергетического лимита за секунду с 5-секундной паузой на затухание
+        if (m_preventWhistle && m_sampleCounter >= 16000) {
+            if (m_cooldownSeconds > 0) {
+                m_cooldownSeconds--;
+                qDebug() << "@@@sound [DSP] Ждем затухания шума. Осталось секунд:" << m_cooldownSeconds
+                         << "Текущая сумма:" << m_yearlySampleSum;
+
+                if (m_yearlySampleSum <= m_whistleLimit) {
+                    m_cooldownSeconds = 0;
+                }
+            } else {
+                if (m_yearlySampleSum > m_whistleLimit) {
+                    qWarning() << "@@@sound [DSP] Перегрузка! Сумма:" << m_yearlySampleSum << "Снижаем громкость вдвое.";
+
+                    if (m_autoVolumeAttenuator * 0.9f < m_maxAttenuatorLimit) {
+                        m_maxAttenuatorLimit = m_autoVolumeAttenuator * 0.9f;
+                    }
+
+                    m_autoVolumeAttenuator *= 0.5f;
+                    if (m_autoVolumeAttenuator < 0.05f) m_autoVolumeAttenuator = 0.05f;
+
+                    m_cooldownSeconds = 5;
+                } else {
+                    emit attSpeakerChanged(m_speakerLevel * m_autoVolumeAttenuator);
+                    if (m_autoVolumeAttenuator < m_maxAttenuatorLimit) {
+                        m_autoVolumeAttenuator *= 1.1f;
+                        if (m_autoVolumeAttenuator > m_maxAttenuatorLimit) {
+                            m_autoVolumeAttenuator = m_maxAttenuatorLimit;
+                        }
+                    }
+                }
+            }
+
+            m_yearlySampleSum = 0;
+            m_sampleCounter = 0;
+        }
+
+        // КИХ-фильтр сглаживания (мягкий срез высоких частот)
+        if (samplesCount > 2) {
+            QByteArray filterCopy = pcmChunk;
+            const short *srcPtr = reinterpret_cast<const short*>(filterCopy.constData());
+            for (int i = 1; i < samplesCount - 1; ++i) {
+                int smoothed = (static_cast<int>(srcPtr[i - 1]) +
+                                static_cast<int>(srcPtr[i]) +
+                                static_cast<int>(srcPtr[i + 1])) / 3;
+                pcmPtr[i] = static_cast<short>(smoothed);
+            }
+        }
+
+        // Применение коэффициента авто-глушителя и дуплексного демпинга
+        float finalFactor = 1.0f;
+        if (m_preventWhistle) {
+            finalFactor = m_autoVolumeAttenuator;
+        }
+        if (m_micLevel == 0) {
+            finalFactor *= 0.4f;
+        }
+
+        if (finalFactor < 1.0f) {
+            for (int i = 0; i < samplesCount; ++i) {
+                int adjusted = static_cast<int>(pcmPtr[i] * finalFactor);
+                pcmPtr[i] = static_cast<short>(std::clamp(adjusted, -32768, 32767));
+            }
+        }
+
+        if (m_writeToFile) {
+            openFiles();
+            m_unixFileReceiverOut.write(pcmChunk);
+            m_unixSizeReceiverOut += pcmChunk.size();
+        }
+
+        // Отправляем кадр в джиттер-очередь для асинхронного чтения через onAudioReady
+        {
+            QMutexLocker locker(&m_bufferMutex);
+            m_jitterBuffer.enqueue(pcmChunk);
+            if (m_jitterBuffer.size() > 15) {
+                m_jitterBuffer.dequeue();
+            }
+        }
+    }
+}
+
+namespace oboe_lib = oboe;
+
+    void AudioWorker::initAudio(const QString &targetIp)
+    {
+        m_targetIp = targetIp;
+
+        // Сбрасываем переменные энергетического детектора перед новым разговором
+        m_autoVolumeAttenuator = 1.0f;
+        m_maxAttenuatorLimit = 1.0f;
+        m_cooldownSeconds = 0;
+        m_yearlySampleSum = 0;
+        m_sampleCounter = 0;
+
+        if (!m_udpReceiver) {
+            m_udpReceiver = new QUdpSocket(this);
+            m_udpReceiver->bind(QHostAddress::AnyIPv4, 28002);
+            connect(m_udpReceiver, &QUdpSocket::readyRead, this, &AudioWorker::onReadyReadUdp);
+        }
+        if (!m_udpSender) {
+            m_udpSender = new QUdpSocket(this);
+        }
+
+        initOpus();
+
+#if defined(Q_OS_ANDROID)
+        qDebug() << "@@@ [Oboe] Начало инициализации аудиопотоков...";
+
+        // 1. Запускаем Foreground-сервис для защиты звука при погашенном экране
+        setAndroidCallForegroundService(true);
+
+        // 2. Переводим систему в режим связи ДО открытия потоков Oboe
+        setAndroidVoipMode(true, 0);
+
+        // Освобождаем старые потоки, если они остались
+        if (m_recordingStream) {
+            m_recordingStream->requestStop();
+            m_recordingStream->close();
+            m_recordingStream.reset();
+        }
+        if (m_playbackStream) {
+            m_playbackStream->requestStop();
+            m_playbackStream->close();
+            m_playbackStream.reset();
+        }
+
+        // ------------------------------------------------------------------------
+        // ШАГ 1: МИКРОФОН (Стабильный конфиг без SessionId::Allocate)
+        // ------------------------------------------------------------------------
+        oboe::AudioStreamBuilder recorderBuilder;
+        recorderBuilder.setDirection(oboe::Direction::Input);
+        recorderBuilder.setPerformanceMode(oboe::PerformanceMode::None);
+        recorderBuilder.setSharingMode(oboe::SharingMode::Shared);
+//        recorderBuilder.setSampleRate(44100);
+        recorderBuilder.setSampleRate(isTablet ? 44100 : 16000);
+        recorderBuilder.setInputPreset(isTablet ? oboe::InputPreset::Unprocessed : oboe::InputPreset::VoiceCommunication);
+
+        recorderBuilder.setChannelCount(1);
+        recorderBuilder.setFormat(oboe::AudioFormat::I16);
+//        recorderBuilder.setInputPreset(oboe::InputPreset::Unprocessed);
+        recorderBuilder.setDataCallback(this);
+        recorderBuilder.setErrorCallback(this);
+
+        oboe::Result recResult = recorderBuilder.openManagedStream(m_recordingStream);
+        if (recResult != oboe::Result::OK || !m_recordingStream) {
+            qCritical() << "@@@ [Oboe] КРИТИЧЕСКАЯ ОШИБКА: Микрофон не открылся:" << oboe::convertToText(recResult);
+            return;
+        }
+
+        int32_t recBurstSize = m_recordingStream->getFramesPerBurst();
+        m_recordingStream->setBufferSizeInFrames(recBurstSize * 8);
+
+        // ------------------------------------------------------------------------
+        // ШАГ 2: ДИНАМИК (Shared + None для синхронного write() без FilterAudioStream)
+        // ------------------------------------------------------------------------
+        oboe::AudioStreamBuilder playbackBuilder;
+        playbackBuilder.setDirection(oboe::Direction::Output);
+        playbackBuilder.setPerformanceMode(oboe::PerformanceMode::None);
+        playbackBuilder.setSharingMode(oboe::SharingMode::Shared);
+        playbackBuilder.setSampleRate(16000);
+        playbackBuilder.setChannelCount(1);
+        playbackBuilder.setFormat(oboe::AudioFormat::I16);
+        playbackBuilder.setUsage(oboe::Usage::VoiceCommunication);
+        playbackBuilder.setContentType(oboe::ContentType::Speech);
+        playbackBuilder.setErrorCallback(this);
+playbackBuilder.setDataCallback(this);
+        oboe::Result playResult = playbackBuilder.openManagedStream(m_playbackStream);
+        if (playResult != oboe::Result::OK || !m_playbackStream) {
+            qCritical() << "@@@ [Oboe] КРИТИЧЕСКАЯ ОШИБКА: Динамик не открылся:" << oboe::convertToText(playResult);
+            return;
+        }
+
+        int32_t playBurstSize = m_playbackStream->getFramesPerBurst();
+        m_playbackStream->setBufferSizeInFrames(playBurstSize * 6);
+
+        qDebug() << "@@@ [Oboe] Инициализация потоков завершена успешно!";
+
+#else
+        // НАСТРОЙКА QT MULTIMEDIA ДЛЯ ДЕСКТОПА
+        QAudioFormat format;
+        format.setSampleRate(16000);
+        format.setChannelCount(1);
+        format.setSampleFormat(QAudioFormat::Int16);
+
+        m_audioSink = new QAudioSink(QMediaDevices::defaultAudioOutput(), format, this);
+        m_audioSink->setVolume(static_cast<float>(m_speakerLevel) / 100.0f);
+        m_audioSink->setBufferSize(35280);
+
+        QAudioDevice voiceInputDevice = QMediaDevices::defaultAudioInput();
+        m_audioSource = new QAudioSource(voiceInputDevice, format, this);
+
+        if (!m_playbackTimer) {
+            m_playbackTimer = new QTimer(this);
+            connect(m_playbackTimer, &QTimer::timeout, this, &AudioWorker::processPlayback);
+        }
+#endif
+    }
+static void setAndroidCallForegroundService(bool start)
+{
+#ifdef Q_OS_ANDROID
+    QJniObject context = QNativeInterface::QAndroidApplication::context();
+    if (!context.isValid()) return;
+
+    QJniObject appContext = context.callObjectMethod(
+        "getApplicationContext", "()Landroid/content/Context;");
+    if (!appContext.isValid()) return;
+
+    QJniObject intent("android/content/Intent", "()V");
+    if (!intent.isValid()) return;
+
+    QJniObject pkgName = QJniObject::fromString("org.qtproject.example.appTeleLoc");
+    QJniObject clsName = QJniObject::fromString("org.qtproject.example.appTeleLoc.TeleLocCallService");
+
+    intent.callObjectMethod(
+        "setClassName",
+        "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+        pkgName.object<jstring>(),
+        clsName.object<jstring>()
+        );
+
+    if (start) {
+        appContext.callObjectMethod(
+            "startForegroundService",
+            "(Landroid/content/Intent;)Landroid/content/ComponentName;",
+            intent.object()
+            );
+    } else {
+        appContext.callMethod<jboolean>(
+            "stopService",
+            "(Landroid/content/Intent;)Z",
+            intent.object()
+            );
+    }
+
+    QJniEnvironment env;
+    if (env->ExceptionCheck()) {
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+    }
+#else
+    Q_UNUSED(start);
+#endif
+}
+
+void AudioWorker::startAudio()
+{
+
+    qDebug() << "@@@ [Worker] Запуск воспроизведения звука Oboe...";
+    m_autoVolumeAttenuator = 1.0;
+    m_maxNoWhistleLevel = m_speakerLevel;
+    // Включаем нативный Voip-режим Android
+    //setAndroidVoipMode(true, 0);
+
+#if defined(Q_OS_ANDROID)
+    if (m_playbackStream) {
+        oboe::Result result = m_playbackStream->requestStart();
+        if (result != oboe::Result::OK) {
+            qCritical() << "@@@ [Oboe] ОшибкаrequestStart динамика:" << oboe::convertToText(result);
+        } else {
+            qDebug() << "@@@ [Oboe] Динамик успешно переведен в режим Started!";
+        }
+    }
+
+    if (m_recordingStream) {
+        oboe::Result result = m_recordingStream->requestStart();
+        if (result != oboe::Result::OK) {
+            qCritical() << "@@@ [Oboe] Ошибка requestStart микрофона:" << oboe::convertToText(result);
+        } else {
+            qDebug() << "@@@ [Oboe] Микрофон успешно переведен в режим Started!";
+        }
+    }
+#else
+    m_audioOutputDevice = m_audioSink->start();
+    m_audioInputDevice = m_audioSource->start();
+
+    if (m_playbackTimer) {
+        m_playbackTimer->start(20);
+    }
+    connect(m_audioInputDevice, &QIODevice::readyRead, this, &AudioWorker::onMicDataReady);
+#endif
+}
 void AudioWorker::stopAudio()
 {
     qDebug() << "@@@ [Worker] Stopping audio engine and closing structures";
@@ -341,423 +840,9 @@ void AudioWorker::stopAudio()
 
     // Переводим аудиосистему Android обратно в штатный режим (Normal)
     setAndroidVoipMode(false, 0);
+    setAndroidCallForegroundService(false);
 }
 
-bool AudioWorker::isRunning()
-{
-    return !!m_udpSender;
-}
-
-void AudioWorker::setAndroidVoipMode(bool enable, int audioSessionId)
-{
-#ifdef Q_OS_ANDROID
-    qWarning() << "@@@sound setAndroidVoipMode init 1. Enable:" << enable << "SessionID:" << audioSessionId;
-    QJniEnvironment env;
-    if (!env.isValid()) return;
-
-    QJniObject context = QNativeInterface::QAndroidApplication::context();
-    if (!context.isValid()) return;
-
-    QJniObject audioServiceString = QJniObject::getStaticObjectField(
-        "android/content/Context", "AUDIO_SERVICE", "Ljava/lang/String;");
-    if (!audioServiceString.isValid()) return;
-
-    QJniObject audioManager = context.callObjectMethod(
-        "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", audioServiceString.object());
-    if (!audioManager.isValid()) return;
-
-    // Режим связи: 3 (MODE_IN_COMMUNICATION), обычный: 0 (MODE_NORMAL)
-    int mode = enable ? 3 : 0;
-    audioManager.callMethod<void>("setMode", "(I)V", mode);
-
-    if (enable)
-    {
-        // Включаем громкую связь для планшета
-        audioManager.callMethod<void>("setSpeakerphoneOn", "(Z)V", true);
-
-        // Проверяем и инициализируем Аппаратное Эхоподавление (AEC)
-        jboolean aecAvailable = QJniObject::callStaticMethod<jboolean>(
-            "android/media/audiofx/AcousticEchoCanceler", "isAvailable");
-        qDebug() << "@@@sound setAndroidVoipMode Hardware AcousticEchoCanceler available:" << aecAvailable;
-
-        if (aecAvailable && audioSessionId > 0) {
-            QJniObject aecObject = QJniObject::callStaticObjectMethod(
-                "android/media/audiofx/AcousticEchoCanceler",
-                "create",
-                "(I)Landroid/media/audiofx/AcousticEchoCanceler;",
-                audioSessionId
-                );
-
-            if (aecObject.isValid()) {
-                jint result = aecObject.callMethod<jint>("setEnabled", "(Z)I", true);
-                qDebug() << "@@@sound Hardware AEC binding result:" << (result == 0 ? "SUCCESS" : "ERROR");
-            }
-        }
-
-        // Проверяем и инициализируем Подавление Шума/Свиста (NS)
-        jboolean nsAvailable = QJniObject::callStaticMethod<jboolean>(
-            "android/media/audiofx/NoiseSuppression", "isAvailable");
-        qDebug() << "@@@sound Hardware NoiseSuppression available:" << nsAvailable;
-
-        if (nsAvailable && audioSessionId > 0) {
-            QJniObject nsObject = QJniObject::callStaticObjectMethod(
-                "android/media/audiofx/NoiseSuppression",
-                "create",
-                "(I)Landroid/media/audiofx/NoiseSuppression;",
-                audioSessionId
-                );
-
-            if (nsObject.isValid()) {
-                // if флаг noiseSuppressFlag выключен в GUI, мы явно передаем false, чтобы отключить эффект
-                jint result = nsObject.callMethod<jint>("setEnabled", "(Z)I", noiseSuppressFlag);
-                qDebug() << "@@@sound Hardware NS state set to:" << noiseSuppressFlag << "result:" << (result == 0 ? "SUCCESS" : "ERROR");
-            }
-        }
-    }
-    qDebug() << "@@@sound setAndroidVoipMode finished successfully";
-#else
-    Q_UNUSED(enable);
-    Q_UNUSED(audioSessionId);
-#endif
-}
-void AudioWorker::onReadyReadUdp()
-{
-    if (!m_udpReceiver) return;
-
-    while (m_udpReceiver->hasPendingDatagrams()) {
-        QByteArray compressedChunk;
-        QHostAddress senderAddress;
-        quint16 senderPort;
-
-        compressedChunk.resize(static_cast<int>(m_udpReceiver->pendingDatagramSize()));
-        m_udpReceiver->readDatagram(compressedChunk.data(), compressedChunk.size(), &senderAddress, &senderPort);
-        if (compressedChunk.isEmpty()) continue;
-
-        speakerDataCount++;
-        wasSound = true;
-
-        if (m_isEchoTestMode && m_udpSender) {
-            m_udpSender->writeDatagram(compressedChunk, senderAddress, 28002);
-            continue;
-        }
-
-        QByteArray pcmChunk;
-        int maxFrameSize = 960;
-        pcmChunk.resize(maxFrameSize * sizeof(short));
-
-        if (m_opusDecoder) {
-            int decodedSamples = opus_decode(
-                reinterpret_cast<OpusDecoder*>(m_opusDecoder),
-                reinterpret_cast<const unsigned char*>(compressedChunk.constData()),
-                compressedChunk.size(),
-                reinterpret_cast<short*>(pcmChunk.data()),
-                maxFrameSize,
-                0
-                );
-
-            if (decodedSamples > 0) {
-                pcmChunk.resize(decodedSamples * sizeof(short));
-                if (m_writeToFile) {
-                    openFiles();
-                    m_unixFileReceiverNet.write(pcmChunk);
-                    m_unixSizeReceiverNet += pcmChunk.size();
-                }
-            } else {
-                continue;
-            }
-        } else {
-            continue;
-        }
-
-        int samplesCount = pcmChunk.size() / sizeof(short);
-        short *pcmPtr = reinterpret_cast<short*>(pcmChunk.data());
-
-        // Замер пиковой громкости для шкалы интерфейса Qt (оставляем, чтобы прыгал индикатор)
-        int maxAmp = 0;
-        for (int i = 0; i < samplesCount; ++i) {
-            int sample = pcmPtr[i];
-            if (sample < 0) sample = -sample;
-            if (sample > maxAmp) maxAmp = sample;
-
-            // ------------------------------------------------------------------------
-            // ВАШ АЛГОРИТМ: ИНТЕГРАЛЬНОЕ НАКОПЛЕНИЕ ЭНЕРГИИ ЗВУКА
-            // ------------------------------------------------------------------------
-            if (m_preventWhistle) {
-                m_yearlySampleSum += sample; // Суммируем модули сэмплов
-                m_sampleCounter++;
-            }
-        }
-
-        int currentVolume = (maxAmp * 100) / 32767;
-        emit speakerVolumeMeasured(currentVolume);
-
-        // ------------------------------------------------------------------------
-        // ПРОВЕРКА ЛИМИТА ЗА СЕКУНДУ (16000 сэмплов для частоты 16кГц)
-        // ------------------------------------------------------------------------
-        // ------------------------------------------------------------------------
-        // ПРОВЕРКА ЛИМИТА ЗА СЕКУНДУ С ПАУЗОЙ НА ЗАТУХАНИЕ ШУМА (5 СЕКУНД)
-        // ------------------------------------------------------------------------
-        if (m_preventWhistle && m_sampleCounter >= 16000) {
-
-            // Если мы находимся в режиме ожидания (ждем, пока эхо/шум улягутся)
-            if (m_cooldownSeconds > 0) {
-                m_cooldownSeconds--;
-                qDebug() << "@@@sound [DSP] Ждем затухания шума. Осталось секунд:" << m_cooldownSeconds
-                         << "Текущая сумма:" << m_yearlySampleSum;
-
-                // Если шум ушел досрочно — можем сразу прервать ожидание и начать плавный возврат
-                if (m_yearlySampleSum <= m_whistleLimit) {
-                    m_cooldownSeconds = 0;
-                }
-            }
-            // Режим штатного контроля (ожидание завершено или не требовалось)
-            else {
-                if (m_yearlySampleSum > m_whistleLimit) {
-                    qWarning() << "@@@sound [DSP] Шум не ушел! Сумма:" << m_yearlySampleSum << "Снижаем громкость вдвое.";
-
-                    // Запоминаем 0.9 от уровня, на котором возникла перегрузка (если еще не занизили)
-                    if (m_autoVolumeAttenuator * 0.9f < m_maxAttenuatorLimit) {
-                        m_maxAttenuatorLimit = m_autoVolumeAttenuator * 0.9f;
-                    }
-
-                    // Резко уменьшаем аттенюатор в 2 раза
-                    m_autoVolumeAttenuator *= 0.5f;
-                    if (m_autoVolumeAttenuator < 0.05f) m_autoVolumeAttenuator = 0.05f;
-
-                    // Запускаем таймер ожидания на 5 секунд, чтобы дать шуму время стихнуть
-                    m_cooldownSeconds = 5;
-
-                } else {
-                    // Шум полностью ушел — плавно возвращаем громкость в 1.1 раза до нового потолка (0.9)
-                    emit attSpeakerChanged(m_speakerLevel * m_autoVolumeAttenuator);
-                    if (m_autoVolumeAttenuator < m_maxAttenuatorLimit) {
-                        m_autoVolumeAttenuator *= 1.1f;
-                        if (m_autoVolumeAttenuator > m_maxAttenuatorLimit) {
-                            m_autoVolumeAttenuator = m_maxAttenuatorLimit;
-                        }
-                    }
-                    //qDebug() << "@@@sound [DSP] Шум ушел! Сумма:" << m_yearlySampleSum << "att=" << (int)(m_autoVolumeAttenuator* 100);
-                }
-            }
-
-            // Сбрасываем накопители на следующую секунду
-            m_yearlySampleSum = 0;
-            m_sampleCounter = 0;
-        }
-
-        // ------------------------------------------------------------------------
-        // 3. КИХ-ФИЛЬТР СГЛАЖИВАНИЯ (Срез песка выше 4.5 КГц, оставляем для чистоты)
-        // ------------------------------------------------------------------------
-        if (samplesCount > 2) {
-            QByteArray filterCopy = pcmChunk;
-            const short *srcPtr = reinterpret_cast<const short*>(filterCopy.constData());
-            for (int i = 1; i < samplesCount - 1; ++i) {
-                int smoothed = (static_cast<int>(srcPtr[i - 1]) +
-                                static_cast<int>(srcPtr[i]) +
-                                static_cast<int>(srcPtr[i + 1])) / 3;
-                pcmPtr[i] = static_cast<short>(smoothed);
-            }
-        }
-
-        // ------------------------------------------------------------------------
-        // ПРИМЕНЕНИЕ ИТОГОВОГО КОЭФФИЦИЕНТА ГРОМКОСТИ К КАДРУ
-        // ------------------------------------------------------------------------
-        float finalFactor = 1.0f;
-        if (m_preventWhistle) {
-            finalFactor = m_autoVolumeAttenuator;
-        }
-
-        if (m_micLevel == 0) {
-            finalFactor *= 0.4f; // Дополнительный дуплексный демпинг в паузах
-        }
-
-        if (finalFactor < 1.0f) {
-            for (int i = 0; i < samplesCount; ++i) {
-                int adjusted = static_cast<int>(pcmPtr[i] * finalFactor);
-                if (adjusted > 32767) adjusted = 32767;
-                if (adjusted < -32768) adjusted = -32768;
-                pcmPtr[i] = static_cast<short>(adjusted);
-            }
-        }
-
-        if (m_writeToFile) {
-            openFiles();
-            m_unixFileReceiverOut.write(pcmChunk);
-            m_unixSizeReceiverOut += pcmChunk.size();
-        }
-
-        // Отправляем в джиттер-очередь Oboe
-        {
-            QMutexLocker locker(&m_bufferMutex);
-            m_jitterBuffer.enqueue(pcmChunk);
-            if (m_jitterBuffer.size() > 15) {
-                m_jitterBuffer.dequeue();
-            }
-        }
-    }
-}
-
-
-namespace oboe_lib = oboe;
-
-void AudioWorker::initAudio(const QString &targetIp)
-{
-    m_targetIp = targetIp;
-    setAndroidVoipMode(true, 0);
-
-    if (!m_udpReceiver) {
-        m_udpReceiver = new QUdpSocket(this);
-        m_udpReceiver->bind(QHostAddress::AnyIPv4, 28002);
-        connect(m_udpReceiver, &QUdpSocket::readyRead, this, &AudioWorker::onReadyReadUdp);
-    }
-    if (!m_udpSender) {
-        m_udpSender = new QUdpSocket(this);
-    }
-
-    initOpus();
-
-#if defined(Q_OS_ANDROID)
-    qDebug() << "@@@ [Oboe] Инициализация сырого студийного потока микрофона...";
-
-    m_recordingStream.reset();
-    m_playbackStream.reset();
-
-    // ------------------------------------------------------------------------
-    // НАСТРОЙКА МИКРОФОНА: СЫРОЙ НЕОБРАБОТАННЫЙ ПОТОК (Защита от дыр)
-    // ------------------------------------------------------------------------
-    oboe::AudioStreamBuilder recorderBuilder;
-    recorderBuilder.setDirection(oboe::Direction::Input);
-
-    // ОТКЛЮЧАЕМ агрессивный LowLatency. Пусть ОС отдает данные редкими, но большими и целыми блоками!
-    recorderBuilder.setPerformanceMode(oboe::PerformanceMode::None);
-    recorderBuilder.setSharingMode(oboe::SharingMode::Shared);
-
-    // Ставим нативную частоту 44100 Гц. Это уберет системный ресемплер Android, который рвет звук
-    recorderBuilder.setSampleRate(44100);
-    recorderBuilder.setChannelCount(1);
-    recorderBuilder.setFormat(oboe::AudioFormat::I16);
-
-    // КРИТИЧНО: Пресет Unprocessed отключает абсолютно все телефонные шумодавы ОС
-    recorderBuilder.setInputPreset(oboe::InputPreset::Unprocessed);
-
-    recorderBuilder.setDataCallback(this);
-    recorderBuilder.setErrorCallback(this);
-
-    oboe::Result recResult = recorderBuilder.openManagedStream(m_recordingStream);
-    if (recResult != oboe::Result::OK) {
-        qCritical() << "@@@ [Oboe] Не удалось открыть микрофон:" << oboe::convertToText(recResult);
-        return;
-    }
-    m_androidSessionId = m_recordingStream->getSessionId();
-
-    // Запрашиваем у аудиоплаты глубокий резервуар для накопления звука (x8)
-    int32_t recBurstSize = m_recordingStream->getFramesPerBurst();
-    m_recordingStream->setBufferSizeInFrames(recBurstSize * 8);
-    qDebug() << "@@@ [Oboe] Микрофон успешно открыт на 44100 Гц в режиме Unprocessed";
-
-    // ------------------------------------------------------------------------
-    // ШАГ 2: НАСТРОЙКА И ОТКРЫТИЕ ДИНАМИКА (ПЕРЕДАЧА ПО ССЫЛКЕ)
-    // ------------------------------------------------------------------------
-    oboe::AudioStreamBuilder playbackBuilder;
-    playbackBuilder.setDirection(oboe::Direction::Output);
-
-    if (isTablet) {
-        playbackBuilder.setPerformanceMode(oboe::PerformanceMode::None);
-        playbackBuilder.setSharingMode(oboe::SharingMode::Shared);
-    } else {
-        playbackBuilder.setPerformanceMode(oboe::PerformanceMode::LowLatency);
-        playbackBuilder.setSharingMode(oboe::SharingMode::Exclusive);
-    }
-
-    playbackBuilder.setSampleRate(16000);
-    playbackBuilder.setChannelCount(1);
-    playbackBuilder.setFormat(oboe::AudioFormat::I16);
-
-    playbackBuilder.setUsage(oboe::Usage::VoiceCommunication);
-    playbackBuilder.setContentType(oboe::ContentType::Speech);
-    playbackBuilder.setDataCallback(this);
-    playbackBuilder.setErrorCallback(this);
-
-    // Связываем сессию воспроизведения с глобальным микшером звонков Android
-    playbackBuilder.setSessionId(oboe::SessionId::Allocate);
-
-    // Вызов СТРОГО по сигнатуре: передаем ссылку на m_playbackStream в качестве аргумента
-    oboe::Result playResult = playbackBuilder.openManagedStream(m_playbackStream);
-
-    if (playResult != oboe::Result::OK) {
-        qCritical() << "@@@ [Oboe] Ошибка открытия динамика по ссылке:" << oboe::convertToText(playResult);
-        return;
-    }
-
-    // Проверяем валидность инициализации
-    if (m_playbackStream) {
-        int32_t playBurstSize = m_playbackStream->getFramesPerBurst();
-        if (isTablet) {
-            m_playbackStream->setBufferSizeInFrames(playBurstSize * 4);
-        } else {
-            m_playbackStream->setBufferSizeInFrames(playBurstSize * 2);
-        }
-        qDebug() << "@@@ [Oboe] Поток m_playbackStream УСПЕШНО инициализирован и готов к работе!";
-    } else {
-        qCritical() << "@@@ [Oboe] Крах: Функция вернула OK, но m_playbackStream остался равен 0!";
-    }
-
-#else
-    // НАСТРОЙКА QT MULTIMEDIA ДЛЯ ДЕСКТОПА
-    QAudioFormat format;
-    format.setSampleRate(16000);
-    format.setChannelCount(1);
-    format.setSampleFormat(QAudioFormat::Int16);
-
-    m_audioSink = new QAudioSink(QMediaDevices::defaultAudioOutput(), format, this);
-    m_audioSink->setVolume(static_cast<float>(m_speakerLevel) / 100.0f);
-    m_audioSink->setBufferSize(35280);
-
-    QAudioDevice voiceInputDevice = QMediaDevices::defaultAudioInput();
-    m_audioSource = new QAudioSource(voiceInputDevice, format, this);
-
-    if (!m_playbackTimer) {
-        m_playbackTimer = new QTimer(this);
-        connect(m_playbackTimer, &QTimer::timeout, this, &AudioWorker::processPlayback);
-    }
-#endif
-}
-void AudioWorker::startAudio()
-{
-    qDebug() << "@@@ [Worker] Запуск воспроизведения звука Oboe...";
-    m_autoVolumeAttenuator = 1.0;
-    m_maxNoWhistleLevel = m_speakerLevel;
-    // Включаем нативный Voip-режим Android
-    //setAndroidVoipMode(true, 0);
-
-#if defined(Q_OS_ANDROID)
-    if (m_playbackStream) {
-        oboe::Result result = m_playbackStream->requestStart();
-        if (result != oboe::Result::OK) {
-            qCritical() << "@@@ [Oboe] ОшибкаrequestStart динамика:" << oboe::convertToText(result);
-        } else {
-            qDebug() << "@@@ [Oboe] Динамик успешно переведен в режим Started!";
-        }
-    }
-
-    if (m_recordingStream) {
-        oboe::Result result = m_recordingStream->requestStart();
-        if (result != oboe::Result::OK) {
-            qCritical() << "@@@ [Oboe] Ошибка requestStart микрофона:" << oboe::convertToText(result);
-        } else {
-            qDebug() << "@@@ [Oboe] Микрофон успешно переведен в режим Started!";
-        }
-    }
-#else
-    m_audioOutputDevice = m_audioSink->start();
-    m_audioInputDevice = m_audioSource->start();
-
-    if (m_playbackTimer) {
-        m_playbackTimer->start(20);
-    }
-    connect(m_audioInputDevice, &QIODevice::readyRead, this, &AudioWorker::onMicDataReady);
-#endif
-}
 #if defined(Q_OS_ANDROID)
 // ============================================================================
 // ВЫСОКОПРИОРИТЕТНЫЕ КОЛЛБЭКИ GOOGLE OBOE (РАБОТАЮТ В ПОТОКЕ ANDROID AUDIO)
@@ -773,35 +858,43 @@ void AudioWorker::startAudio()
 
 oboe::DataCallbackResult AudioWorker::onAudioReady(oboe::AudioStream *audioStream, void *audioData, int32_t numFrames)
 {
-    if (m_isMuted || !audioData || numFrames <= 0) {
-        if (audioStream->getDirection() == oboe::Direction::Output) {
-            memset(audioData, 0, numFrames * sizeof(short));
-        }
+    if (!audioData || numFrames <= 0) {
         return oboe::DataCallbackResult::Continue;
     }
 
     int bytesNeeded = numFrames * sizeof(short);
 
     // ------------------------------------------------------------------------
-    // ОБРАБОТКА ВВОДА: Микрофон (МАКСИМАЛЬНО ОБЛЕГЧЕННЫЙ ПОТОК)
+    // ОБРАБОТКА ВВОДА: Микрофон (Ресемплинг + Усиление до Opus)
     // ------------------------------------------------------------------------
     if (audioStream->getDirection() == oboe::Direction::Input) {
-        const short *inputBuffer44k = reinterpret_cast<const short*>(audioData);
+        if (m_isMuted) return oboe::DataCallbackResult::Continue;
 
-        int samples16kCount = static_cast<int>(numFrames * 16000.0f / 44100.0f);
         QByteArray data16k;
-        data16k.resize(samples16kCount * sizeof(short));
-        short *data16kPtr = reinterpret_cast<short*>(data16k.data());
+        float micGain = (static_cast<float>(m_micLevel) / 100.0f) * (isTablet ? 4.5f : 1.5f);
 
-        for (int i = 0; i < samples16kCount; ++i) {
-            int srcIndex = static_cast<int>(i * 44100.0f / 16000.0f);
-            if (srcIndex < numFrames) {
-                data16kPtr[i] = inputBuffer44k[srcIndex];
-            } else {
-                data16kPtr[i] = 0;
+        if (isTablet) {
+            const short *inputBuffer44k = reinterpret_cast<const short*>(audioData);
+            int samples16kCount = static_cast<int>(numFrames * 16000.0f / 44100.0f);
+            data16k.resize(samples16kCount * sizeof(short));
+            short *data16kPtr = reinterpret_cast<short*>(data16k.data());
+
+            for (int i = 0; i < samples16kCount; ++i) {
+                int srcIndex = static_cast<int>(i * 44100.0f / 16000.0f);
+                int rawSample = (srcIndex < numFrames) ? inputBuffer44k[srcIndex] : 0;
+                data16kPtr[i] = static_cast<short>(std::clamp(static_cast<int>(rawSample * micGain), -32768, 32767));
+            }
+        } else {
+            const short *inputBuffer16k = reinterpret_cast<const short*>(audioData);
+            data16k.resize(numFrames * sizeof(short));
+            short *data16kPtr = reinterpret_cast<short*>(data16k.data());
+
+            for (int i = 0; i < numFrames; ++i) {
+                data16kPtr[i] = static_cast<short>(std::clamp(static_cast<int>(inputBuffer16k[i] * micGain), -32768, 32767));
             }
         }
-
+        // ... далее запись в файл и отправка в Opus без изменений ...
+//--------------------------------------------
         if (m_writeToFile) {
             openFiles();
             m_unixFileSenderIn.write(data16k);
@@ -838,7 +931,7 @@ oboe::DataCallbackResult AudioWorker::onAudioReady(oboe::AudioStream *audioStrea
     }
 
     // ------------------------------------------------------------------------
-    // ПОТОК ДИНАМИКА: Стабильное чтение из сетевого буфера (Без изменений)
+    // ПОТОК ДИНАМИКА: Чтение из джиттер-буфера (для работы нужен setDataCallback)
     // ------------------------------------------------------------------------
     if (audioStream->getDirection() == oboe::Direction::Output) {
         short *outputBuffer = reinterpret_cast<short*>(audioData);
@@ -869,13 +962,12 @@ oboe::DataCallbackResult AudioWorker::onAudioReady(oboe::AudioStream *audioStrea
 
         if (samplesAvailable >= samplesNeeded) {
             const short *framePtr = reinterpret_cast<const short*>(staticPlaybackBuffer.constData());
-            float speakerFactor = static_cast<float>(m_speakerLevel) / 100.0f;
+            // Даём лёгкий буст 1.5x на выходе для уверенной громкости
+            float speakerFactor = (static_cast<float>(m_speakerLevel) / 100.0f) * 1.5f;
 
             for (int i = 0; i < samplesNeeded; ++i) {
                 int outSample = static_cast<int>(framePtr[i] * speakerFactor);
-                if (outSample > 32767) outSample = 32767;
-                if (outSample < -32768) outSample = -32768;
-                outputBuffer[i] = static_cast<short>(outSample);
+                outputBuffer[i] = static_cast<short>(std::clamp(outSample, -32768, 32767));
             }
 
             staticPlaybackBuffer.remove(0, bytesNeeded);
@@ -1044,7 +1136,7 @@ void AudioWorker::setWriteToFile(bool enable)
         if (m_unixFileSenderNet.isOpen()) { writeWavHeader(m_unixFileSenderNet, m_unixSizeSenderNet); m_unixFileSenderNet.close(); }
         if (m_unixFileReceiverNet.isOpen()) { writeWavHeader(m_unixFileReceiverNet, m_unixSizeReceiverNet); m_unixFileReceiverNet.close(); }
         if (m_unixFileReceiverOut.isOpen()) { writeWavHeader(m_unixFileReceiverOut, m_unixSizeReceiverOut); m_unixFileReceiverOut.close(); }
-        qDebug() << "@@@ [Worker] Отладочные WAV файлы успешно закрыты.";
+        qDebug() << "@@@ [Worker] Отладочные WAV файлы успешно закрыты.mic=" << m_micLevel;;
     }
 }
 
@@ -1133,9 +1225,9 @@ void AudioEngine::setSpeakerLevel(int level, bool save, bool automatic) {
 
     // Рассчитываем абсолютную громкость на основе лимитов потока звонка
     //setAndroidAbsoluteSpeakerVolume(level * m_maxSpeakerLevel / 100.0f);
-    setSpeakerVolumePercentage(true, level, false && useSpeakerPhone);
+    setSpeakerVolumePercentage(m_worker->isRunning(), level, true);
     if (save)
-        saveConfigLevels();
+        saveConfigLevels(getMicLevel(), level);
 
     qDebug() << "@@@sound setSpeakerLevel" << level << m_maxSpeakerLevel << save << automatic;
     if (automatic)
@@ -1202,6 +1294,8 @@ void initAudioManager()
         "android/media/AudioManager",
         "STREAM_MUSIC"
         );
+    RING_STREAM_TYPE = QJniObject::getStaticField<jint>(
+        "android/media/AudioManager", "STREAM_RING");
 #endif
 }
 
@@ -1249,74 +1343,446 @@ int getSpeakerVolumePercentage(bool voice) {
     return 100; // Дефолтное значение для других ОС
 #endif
 }
-void setSpeakerVolumePercentage(bool voice, int percentage, bool speakerphone) {
+void setSpeakerVolumePercentage(bool inCall, int percentage, bool speakerphone)
+{
+    //speakerphone = true;
+    qDebug() << "@@@sound setSpeakerVolumePercentage" << inCall << percentage << speakerphone;
 #ifdef Q_OS_ANDROID
-    speakerphone = true;
-    qDebug() << "@@@sound setSpeakerVolumePercentage" << voice << percentage << speakerphone;
     if (!audioManager.isValid()) {
-        qWarning() << "@@@sound AudioManager не инициализирован! Вызовите initAudioManager сначала.";
-        return;
+        initAudioManager();
+        if (!audioManager.isValid()) return;
     }
 
-    // 1. Управление громкой связью (Speakerphone) и режимом аудио
-    jint MODE_IN_COMMUNICATION = QJniObject::getStaticField<jint>(
-        "android/media/AudioManager",
-        "MODE_IN_COMMUNICATION"
-        );
-    jint MODE_NORMAL = QJniObject::getStaticField<jint>(
-        "android/media/AudioManager",
-        "MODE_NORMAL"
-        );
+    jint MODE_IN_COMMUNICATION = 3; // AudioManager.MODE_IN_COMMUNICATION
+    jint MODE_NORMAL = 0;           // AudioManager.MODE_NORMAL
+    jint STREAM_VOICE = 0;          // AudioManager.STREAM_VOICE_CALL
+    jint STREAM_RING = 2;           // AudioManager.STREAM_RING
+    jint STREAM_MUSIC = 3;          // AudioManager.STREAM_MUSIC
 
-    if (speakerphone) {
+    int clampedPercent = std::clamp(percentage, 0, 100);
+
+    if (inCall) {
         audioManager.callMethod<void>("setMode", "(I)V", MODE_IN_COMMUNICATION);
-        audioManager.callMethod<void>("setSpeakerphoneOn", "(Z)V", true);
+
+        // Современная маршрутизация на основной динамик (Android 12+)
+        if (QNativeInterface::QAndroidApplication::sdkVersion() >= 31) {
+            if (speakerphone) {
+                QJniObject devicesList = audioManager.callObjectMethod(
+                    "getAvailableCommunicationDevices", "()Ljava/util/List;");
+                if (devicesList.isValid()) {
+                    jint count = devicesList.callMethod<jint>("size", "()I");
+                    for (jint i = 0; i < count; ++i) {
+                        QJniObject dev = devicesList.callObjectMethod("get", "(I)Ljava/lang/Object;", i);
+                        if (dev.isValid() && dev.callMethod<jint>("getType", "()I") == 2) {
+                            audioManager.callMethod<jboolean>(
+                                "setCommunicationDevice", "(Landroid/media/AudioDeviceInfo;)Z", dev.object());
+                            break;
+                        }
+                    }
+                }
+            } else {
+                audioManager.callMethod<void>("clearCommunicationDevice", "()V");
+            }
+        }
+        audioManager.callMethod<void>("setSpeakerphoneOn", "(Z)V", static_cast<jboolean>(speakerphone));
+
+        // Привязываем таймер к qApp (главный поток), чтобы избежать ошибок QThread
+        QTimer::singleShot(150, qApp, [clampedPercent, STREAM_VOICE]() {
+            if (!audioManager.isValid()) return;
+            jint maxVol = audioManager.callMethod<jint>("getStreamMaxVolume", "(I)I", STREAM_VOICE);
+            if (maxVol > 0) {
+                jint target = std::clamp((clampedPercent * maxVol + 50) / 100, 0, maxVol);
+                audioManager.callMethod<void>("setStreamVolume", "(III)V", STREAM_VOICE, target, 0);
+            }
+            QJniEnvironment env;
+            if (env->ExceptionCheck()) env->ExceptionClear();
+        });
     } else {
+        // Режим ожидания / рингтона
+        if (QNativeInterface::QAndroidApplication::sdkVersion() >= 31) {
+            audioManager.callMethod<void>("clearCommunicationDevice", "()V");
+        }
         audioManager.callMethod<void>("setSpeakerphoneOn", "(Z)V", false);
         audioManager.callMethod<void>("setMode", "(I)V", MODE_NORMAL);
+
+        jint streams[] = { STREAM_MUSIC, STREAM_RING };
+        for (jint stream : streams) {
+            jint maxVol = audioManager.callMethod<jint>("getStreamMaxVolume", "(I)I", stream);
+            if (maxVol > 0) {
+                jint target = std::clamp((clampedPercent * maxVol + 50) / 100, 0, maxVol);
+                audioManager.callMethod<void>("setStreamVolume", "(III)V", stream, target, 0);
+            }
+        }
     }
 
-    // 2. Запрос АКТУАЛЬНОГО максимума шкалы для выбранного потока
-    jint streamType = voice ? VOICE_STREAM_TYPE : MUSIC_STREAM_TYPE;
-
-    jint maxVol = audioManager.callMethod<jint>(
-        "getStreamMaxVolume",
-        "(I)I",
-        streamType
-        );
-
-    // Защита: если операционная система вернула некорректное значение шкалы
-    if (maxVol <= 0) {
-        qWarning() << "@@@sound Не удалось получить максимальную громкость для потока:" << streamType;
-        return;
-    }
-
-    // 3. Расчет и установка громкости
-    percentage = std::clamp(percentage, 0, 100);
-
-    // Математическое округление
-    jint targetVolume = (percentage * maxVol + 50) / 100;
-    targetVolume = std::clamp(targetVolume, 0, maxVol);
-
-    // Устанавливаем громкость
-    audioManager.callMethod<void>(
-        "setStreamVolume",
-        "(III)V",
-        streamType,
-        targetVolume,
-        1 // 0 означает скрытое изменение (без вывода системного ползунка на экран)
-        );
-
-    // Проверяем JNI на исключения
     QJniEnvironment env;
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
-        qWarning() << "@@@sound Ошибка: Исключение Android при изменении громкости или режима связи.";
     }
 #else
-    Q_UNUSED(voice);
+    Q_UNUSED(inCall);
     Q_UNUSED(percentage);
     Q_UNUSED(speakerphone);
 #endif
 }
+#ifdef Q_OS_ANDROID
+#include <QFile>
+#include <QStandardPaths>
+#include <QFileInfo>
 
+static QJniObject s_androidMediaPlayer;
+
+void playAndroidResSound(const QString &fileName, bool loop, bool isEarpiece)
+{
+#ifdef Q_OS_ANDROID
+    qWarning() << "@@@sound====================================================================================";
+    if (s_androidMediaPlayer.isValid()) {
+        s_androidMediaPlayer.callMethod<void>("stop", "()V");
+        s_androidMediaPlayer.callMethod<void>("release", "()V");
+        s_androidMediaPlayer = QJniObject();
+    }
+
+    if (fileName.isEmpty()) return;
+
+    QString cleanName = QFileInfo(fileName).fileName();
+    QStringList possiblePaths = {
+        ":/" + cleanName,
+        ":/TeleLoc/" + cleanName,
+        ":/qt/qml/TeleLoc/" + cleanName
+    };
+
+    QString validQrcPath;
+    for (const QString &path : possiblePaths) {
+        if (QFile::exists(path)) {
+            validQrcPath = path;
+            break;
+        }
+    }
+
+    if (validQrcPath.isEmpty()) {
+        qWarning() << "@@@ [MediaPlayer] Файл не найден в ресурсах:" << cleanName;
+        return;
+    }
+
+    QString cacheDir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    QDir().mkpath(cacheDir);
+    QString localPath = cacheDir + "/" + cleanName;
+
+    // Перезаписываем файл в кэш, чтобы исключить битый пустой файл от прошлых тестов
+    QFile::remove(localPath);
+    QFile resFile(validQrcPath);
+    if (resFile.open(QIODevice::ReadOnly)) {
+        QFile outFile(localPath);
+        if (outFile.open(QIODevice::WriteOnly)) {
+            outFile.write(resFile.readAll());
+            outFile.close();
+        }
+        resFile.close();
+    }
+
+    // Открываем файл через QFile, чтобы получить системный дескриптор (fd)
+    QFile audioFile(localPath);
+    if (!audioFile.open(QIODevice::ReadOnly)) {
+        qWarning() << "@@@ [MediaPlayer] Не удалось открыть файл из кэша:" << localPath;
+        return;
+    }
+
+    int fd = audioFile.handle();
+    if (fd < 0) {
+        qWarning() << "@@@ [MediaPlayer] Некорректный файловый дескриптор";
+        return;
+    }
+
+    // Оборачиваем дескриптор в Java ParcelFileDescriptor.fromFd(int)
+    QJniObject pfd = QJniObject::callStaticObjectMethod(
+        "android/os/ParcelFileDescriptor",
+        "fromFd",
+        "(I)Landroid/os/ParcelFileDescriptor;",
+        static_cast<jint>(fd)
+        );
+
+    if (!pfd.isValid()) {
+        qWarning() << "@@@ [MediaPlayer] Не удалось создать ParcelFileDescriptor";
+        return;
+    }
+
+    QJniObject fileDescriptor = pfd.callObjectMethod(
+        "getFileDescriptor",
+        "()Ljava/io/FileDescriptor;"
+        );
+
+    QJniObject player("android/media/MediaPlayer", "()V");
+    if (!player.isValid() || !fileDescriptor.isValid()) return;
+
+    QJniObject attrBuilder("android/media/AudioAttributes$Builder", "()V");
+    if (attrBuilder.isValid()) {
+        // 1 = USAGE_MEDIA (всегда играет через основной динамик громко)
+        jint usage = isEarpiece ? 2 : 1;
+        jint contentType = isEarpiece ? 1 : 2;
+
+        attrBuilder = attrBuilder.callObjectMethod("setUsage", "(I)Landroid/media/AudioAttributes$Builder;", usage);
+        attrBuilder = attrBuilder.callObjectMethod("setContentType", "(I)Landroid/media/AudioAttributes$Builder;", contentType);
+        QJniObject audioAttrs = attrBuilder.callObjectMethod("build", "()Landroid/media/AudioAttributes;");
+
+        if (audioAttrs.isValid()) {
+            player.callMethod<void>("setAudioAttributes", "(Landroid/media/AudioAttributes;)V", audioAttrs.object());
+        }
+    }
+
+    // Передаём FileDescriptor вместо строкового пути
+    player.callMethod<void>("setDataSource", "(Ljava/io/FileDescriptor;)V", fileDescriptor.object());
+    player.callMethod<void>("setLooping", "(Z)V", static_cast<jboolean>(loop));
+    player.callMethod<void>("prepare", "()V");
+    player.callMethod<void>("setVolume", "(FF)V", 1.0f, 1.0f);
+    player.callMethod<void>("start", "()V");
+
+    // Закрываем Java-обёртку PFD (MediaPlayer уже продублировал дескриптор внутри себя)
+    pfd.callMethod<void>("close", "()V");
+
+    QJniEnvironment env;
+    if (env->ExceptionCheck()) {
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+        qWarning() << "@@@ [MediaPlayer] Ошибка Java при запуске через FileDescriptor!";
+        return;
+    }
+
+    jboolean isPlaying = player.callMethod<jboolean>("isPlaying", "()Z");
+    qDebug() << "@@@ [MediaPlayer] Статус воспроизведения (isPlaying):" << isPlaying;
+
+    s_androidMediaPlayer = player;
+#else
+    Q_UNUSED(fileName);
+    Q_UNUSED(loop);
+    Q_UNUSED(isEarpiece);
+#endif
+}
+
+void stopAndroidResSound()
+{
+    playAndroidResSound(QString(), false, false);
+}
+#endif
+
+
+void playRing()
+{
+    setSpeakerVolumePercentage(false, 100, false); // Переводим в MODE_NORMAL и поднимаем STREAM_RING
+    playAndroidResSound("ringtone.ogg", true, false); // isEarpiece = false -> основной динамик
+
+}
+
+void playRingBack()
+{
+    setSpeakerVolumePercentage(true, 80, false); // Режим связи, ушной динамик
+    playAndroidResSound("ringback.ogg", true, true); // isEarpiece = true -> ушной динамик
+
+}
+
+void playBusy()
+{
+    setSpeakerVolumePercentage(true, 80, false); // Режим связи, ушной динамик
+    playAndroidResSound("busy.ogg", false, true); // Однократно (loop = false)
+
+}
+
+void playStop()
+{
+    stopAndroidResSound();
+}
+static void setAndroidSpeakerRoute(QJniObject &audioManager, bool useLoudspeaker)
+{
+#ifdef Q_OS_ANDROID
+    if (!audioManager.isValid()) return;
+
+    // Для Android 12+ (API 31+) используем современный API маршрутизации
+    if (QNativeInterface::QAndroidApplication::sdkVersion() >= 31) {
+        if (useLoudspeaker) {
+            QJniObject devicesList = audioManager.callObjectMethod(
+                "getAvailableCommunicationDevices", "()Ljava/util/List;");
+            if (devicesList.isValid()) {
+                jint count = devicesList.callMethod<jint>("size", "()I");
+                for (jint i = 0; i < count; ++i) {
+                    QJniObject deviceInfo = devicesList.callObjectMethod(
+                        "get", "(I)Ljava/lang/Object;", i);
+                    if (deviceInfo.isValid()) {
+                        // 2 = AudioDeviceInfo.TYPE_BUILTIN_SPEAKER (основной громкий динамик)
+                        jint type = deviceInfo.callMethod<jint>("getType", "()I");
+                        if (type == 2) {
+                            jboolean ok = audioManager.callMethod<jboolean>(
+                                "setCommunicationDevice",
+                                "(Landroid/media/AudioDeviceInfo;)Z",
+                                deviceInfo.object());
+                            qDebug() << "@@@ [Audio] setCommunicationDevice(SPEAKER) result:" << ok;
+                            break;
+                        }
+                    }
+                }
+            }
+        } else {
+            audioManager.callMethod<void>("clearCommunicationDevice", "()V");
+        }
+    }
+
+    // Дублируем старым методом для совместимости
+    audioManager.callMethod<void>("setSpeakerphoneOn", "(Z)V", static_cast<jboolean>(useLoudspeaker));
+
+    QJniEnvironment env;
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+#else
+    Q_UNUSED(audioManager);
+    Q_UNUSED(useLoudspeaker);
+#endif
+}
+struct AudioStateSnapshot {
+    jint mode = 0;
+    jint voiceVol = 0;
+    jint musicVol = 0;
+    jint ringVol = 0;
+    bool speakerphoneOn = false;
+    jint commDeviceId = -1; // Для Android 12+
+};
+AudioStateSnapshot savedAudio;
+
+AudioStateSnapshot saveAudioState()
+{
+    AudioStateSnapshot state;
+#ifdef Q_OS_ANDROID
+    if (!audioManager.isValid()) initAudioManager();
+    if (!audioManager.isValid()) return state;
+
+    state.mode = audioManager.callMethod<jint>("getMode", "()I");
+    state.voiceVol = audioManager.callMethod<jint>("getStreamVolume", "(I)I", 0); // STREAM_VOICE_CALL
+    state.ringVol  = audioManager.callMethod<jint>("getStreamVolume", "(I)I", 2); // STREAM_RING
+    state.musicVol = audioManager.callMethod<jint>("getStreamVolume", "(I)I", 3); // STREAM_MUSIC
+    state.speakerphoneOn = audioManager.callMethod<jboolean>("isSpeakerphoneOn", "()Z");
+
+    if (QNativeInterface::QAndroidApplication::sdkVersion() >= 31) {
+        QJniObject dev = audioManager.callObjectMethod(
+            "getCommunicationDevice", "()Landroid/media/AudioDeviceInfo;");
+        if (dev.isValid()) {
+            state.commDeviceId = dev.callMethod<jint>("getId", "()I");
+        }
+    }
+#endif
+    return state;
+}
+
+void restoreAudioState(const AudioStateSnapshot& state)
+{
+#ifdef Q_OS_ANDROID
+    if (!audioManager.isValid()) return;
+
+    // 1. Восстанавливаем режим
+    audioManager.callMethod<void>("setMode", "(I)V", state.mode);
+
+    // 2. Восстанавливаем устройство вывода (включая Bluetooth/гарнитуру)
+    if (QNativeInterface::QAndroidApplication::sdkVersion() >= 31) {
+        if (state.commDeviceId != -1) {
+            QJniObject devicesList = audioManager.callObjectMethod(
+                "getAvailableCommunicationDevices", "()Ljava/util/List;");
+            if (devicesList.isValid()) {
+                jint count = devicesList.callMethod<jint>("size", "()I");
+                for (jint i = 0; i < count; ++i) {
+                    QJniObject dev = devicesList.callObjectMethod("get", "(I)Ljava/lang/Object;", i);
+                    if (dev.isValid() && dev.callMethod<jint>("getId", "()I") == state.commDeviceId) {
+                        audioManager.callMethod<jboolean>(
+                            "setCommunicationDevice", "(Landroid/media/AudioDeviceInfo;)Z", dev.object());
+                        break;
+                    }
+                }
+            }
+        } else {
+            audioManager.callMethod<void>("clearCommunicationDevice", "()V");
+        }
+    }
+    audioManager.callMethod<void>("setSpeakerphoneOn", "(Z)V", static_cast<jboolean>(state.speakerphoneOn));
+
+    // 3. Возвращаем точную громкость всех трех потоков без потерь на округлении
+    audioManager.callMethod<void>("setStreamVolume", "(III)V", 0, state.voiceVol, 0);
+    audioManager.callMethod<void>("setStreamVolume", "(III)V", 2, state.ringVol, 0);
+    audioManager.callMethod<void>("setStreamVolume", "(III)V", 3, state.musicVol, 0);
+
+    QJniEnvironment env;
+    if (env->ExceptionCheck()) env->ExceptionClear();
+#else
+    Q_UNUSED(state);
+#endif
+}
+void getSpeakerVolumePercentage(bool* inCall, int* percentage, bool* speakerphone)
+{
+    // Значения по умолчанию (в том числе для Windows / десктопа)
+    if (inCall) *inCall = false;
+    if (percentage) *percentage = 0;
+    if (speakerphone) *speakerphone = false;
+
+#ifdef Q_OS_ANDROID
+    if (!audioManager.isValid()) {
+        initAudioManager();
+        if (!audioManager.isValid()) return;
+    }
+
+    jint MODE_IN_COMMUNICATION = 3; // AudioManager.MODE_IN_COMMUNICATION
+    jint MODE_IN_CALL = 2;          // AudioManager.MODE_IN_CALL
+    jint STREAM_VOICE = 0;          // AudioManager.STREAM_VOICE_CALL
+    jint STREAM_MUSIC = 3;          // AudioManager.STREAM_MUSIC
+
+    // 1. Определяем режим (в звонке или нет)
+    jint currentMode = audioManager.callMethod<jint>("getMode", "()I");
+    bool isInCall = (currentMode == MODE_IN_COMMUNICATION || currentMode == MODE_IN_CALL);
+    if (inCall) {
+        *inCall = isInCall;
+    }
+
+    // 2. Определяем громкость в процентах в зависимости от активного режима
+    jint targetStream = isInCall ? STREAM_VOICE : STREAM_MUSIC;
+    jint currentVol = audioManager.callMethod<jint>("getStreamVolume", "(I)I", targetStream);
+    jint maxVol = audioManager.callMethod<jint>("getStreamMaxVolume", "(I)I", targetStream);
+
+    if (percentage && maxVol > 0) {
+        // Округляем до ближайшего целого процента (обратная формула к (percent * maxVol + 50) / 100)
+        *percentage = std::clamp((currentVol * 100 + maxVol / 2) / maxVol, 0, 100);
+    }
+
+    // 3. Определяем, включена ли громкая связь (основной динамик)
+    bool isSpeakerOn = false;
+    if (QNativeInterface::QAndroidApplication::sdkVersion() >= 31) {
+        QJniObject commDevice = audioManager.callObjectMethod(
+            "getCommunicationDevice", "()Landroid/media/AudioDeviceInfo;");
+        if (commDevice.isValid()) {
+            // AudioDeviceInfo.TYPE_BUILTIN_SPEAKER == 2
+            isSpeakerOn = (commDevice.callMethod<jint>("getType", "()I") == 2);
+        } else {
+            // Фолбэк, если устройство через setCommunicationDevice явно не задано
+            isSpeakerOn = audioManager.callMethod<jboolean>("isSpeakerphoneOn", "()Z");
+        }
+    } else {
+        isSpeakerOn = audioManager.callMethod<jboolean>("isSpeakerphoneOn", "()Z");
+    }
+
+    if (speakerphone) {
+        *speakerphone = isSpeakerOn;
+    }
+
+    QJniEnvironment env;
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+#endif
+}
+bool savedInCall;
+int savedPercentage;
+bool savedSpeakerPhone;
+
+void saveAudio(){
+    //savedAudio  = saveAudioState();
+    getSpeakerVolumePercentage(&savedInCall, &savedPercentage, &savedSpeakerPhone);
+
+}
+void restoreAudio(){
+    //restoreAudioState(savedAudio);
+    setSpeakerVolumePercentage(savedInCall, savedPercentage, savedSpeakerPhone);
+
+}

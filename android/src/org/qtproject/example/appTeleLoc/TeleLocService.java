@@ -35,7 +35,7 @@ public class TeleLocService extends android.app.Service {
         boolean android;
         public void setName(String newName) { this.name = newName; }
     }
-
+    org.json.JSONObject configObj;
     private List<UserInfo> users = new ArrayList<>();
     public static final String CHANNEL_ID_SILENT = "TeleLocSilentChannel";
     public static final String CHANNEL_ID_VOIP = "TeleLocVoipChannel";
@@ -52,10 +52,7 @@ public class TeleLocService extends android.app.Service {
     org.json.JSONObject lastCall = null;
     long lastCallTime = 0;
     public int cnt = 0;
-
-    //public static native void sendDataToCpp(Object serviceObj, int eventId, String payloadData);
-
-    public org.json.JSONObject readJsonConfig() {
+    public void readJsonConfig() {
         try {
             java.io.File file = new java.io.File(configPath);
             if (file.exists()) {
@@ -63,10 +60,9 @@ public class TeleLocService extends android.app.Service {
                 byte[] data = new byte[(int) file.length()];
                 fis.read(data);
                 fis.close();
-                return new org.json.JSONObject(new String(data, "UTF-8"));
+                configObj = new org.json.JSONObject(new String(data, "UTF-8"));
             }
         } catch (Exception e) { Log.e(TAG, "Ошибка чтения JSON: " + e.getMessage()); }
-        return new org.json.JSONObject();
     }
     private void excludeUserDups(int ind){
         UserInfo ui = users.get(ind);
@@ -85,27 +81,22 @@ public class TeleLocService extends android.app.Service {
 
         }
     }
-    public void saveConfig(org.json.JSONObject obj) {
+    public void saveConfig() {
         try {
             java.io.FileOutputStream fos = new java.io.FileOutputStream(configPath);
           //  Log.d(TAG, "@@@Configpath JAVA=" + configPath);
-          //  Log.d(TAG, "@@@saveConfig " + obj.toString());
-            fos.write(obj.toString().getBytes("UTF-8"));
+          //  Log.d(TAG, "@@@saveConfig " + configObj.getBoolean("developer"));
+            fos.write(configObj.toString().getBytes("UTF-8"));
             fos.close();
         } catch (Exception e) { Log.e(TAG, "saveConfig error: " + e.getMessage()); }
     }
 
     public void readConfig() {
         try {
-            java.io.File file = new java.io.File(configPath);
-            if (file.exists()) {
-                java.io.FileInputStream fis = new java.io.FileInputStream(file);
-                byte[] data = new byte[(int) file.length()];
-                fis.read(data);
-                fis.close();
-                org.json.JSONObject configObj = new org.json.JSONObject(new String(data, "UTF-8"));
-                org.json.JSONArray peerArr = configObj.getJSONArray("peers");
-                for (int i = 0; i < peerArr.length(); i++) {
+            readJsonConfig();
+            users.clear();
+            org.json.JSONArray peerArr = configObj.getJSONArray("peers");
+            for (int i = 0; i < peerArr.length(); i++) {
                     org.json.JSONObject peer = peerArr.getJSONObject(i);
                     UserInfo user = new UserInfo();
                     user.name = peer.optString("name");
@@ -114,10 +105,10 @@ public class TeleLocService extends android.app.Service {
                     org.json.JSONArray ipArr = peer.getJSONArray("ip");
                     for (int j = 0; j < 3; j++) user.ip[j] = ipArr.getString(j);
                     users.add(user);
-                }
-                lastCall = configObj.optJSONObject("lastCall");
             }
-        } catch (Exception e) { Log.e(TAG, "readConfig error: " + e.getMessage()); }
+            lastCall = configObj.optJSONObject("lastCall");
+            }
+        catch (Exception e) { Log.e(TAG, "readConfig error: " + e.getMessage()); }
     }
 
     public void createNotificationChannel() {
@@ -157,6 +148,7 @@ public class TeleLocService extends android.app.Service {
             Context deviceProtectedContext = this.createDeviceProtectedStorageContext();
             configPath = deviceProtectedContext.getFilesDir().getAbsolutePath() + "/teleloc.conf";
             // Это даст путь: /data/user_de/0/org.qtproject.example.appTeleLoc/files/teleloc.conf
+            Log.w(TAG, "@@@ [Java Service] onCreate()" + configPath);
 
             bindServiceToWiFi();
             readConfig();
@@ -267,19 +259,30 @@ public class TeleLocService extends android.app.Service {
                     try {
                         org.json.JSONObject obj = new org.json.JSONObject(message);
                         String type = obj.optString("type");
+                        Log.w(TAG, "@@@tcp listenforcalls type=" + type);
+                        Log.d(TAG, "@@@tcp listenforcalls mic=" + configObj.optInt("mic_level", 77) + "speak=" +  configObj.optInt("speaker_level", 44));
                         if ("incoming_call".equals(type)) {
                             Log.w(TAG, "@@@tcp listenforcalls incoming_call" + message);
                             saveCall(obj);
                             triggerFullScreenCall(message);
                             sendToCpp(1,message);
                         }
-                        else if ("set_user".equals(type)){
+                        else if ("set_name".equals(type)){
+                            readConfig();
                             String newName = obj.optString("name");
-                            Log.w(TAG, "@@@tcp listenforcalls set_userl" + newName);
+//                            Log.w(TAG, "@@@tcp listenforcalls set_user" + newName + "developer=" + developer);
                             users.get(0).setName(newName);
+ //                           Log.w(TAG, "@@@tcp listenforcalls 1" );
+ //                           configObj.put("developer", developer);
+                            Log.w(TAG, "@@@tcp listenforcalls before saveConfig developer=" +configObj.getBoolean("developer"));
+                            saveConfig();
+                            }
+                        else if ("synchronize_config".equals(type)){
+                            readConfig();
+                            Log.d(TAG, "@@@tcp Syncr after ReadConfig mic=" + configObj.optInt("mic_level") + "speak=" +  configObj.optInt("speaker_level"));
                             }
                     } catch (org.json.JSONException jsonEx) {
-                        Log.e(TAG, "Ошибка парсинга TCP JSON: " + jsonEx.getMessage());
+                        Log.e(TAG, "@@@Ошибка парсинга TCP JSON: " + jsonEx.getMessage());
                     }
                 }
                 clientSocket.close();
@@ -306,7 +309,7 @@ public class TeleLocService extends android.app.Service {
                     jDiscovery.put("ip", ipArr);
 
                     String json = jDiscovery.toString();
-                    Log.d(TAG, "@@@#sendDiscovery alive=" + m_isRunning +json);
+                //    Log.d(TAG, "@@@#sendDiscovery alive=" + m_isRunning +json);
                     byte[] bytes = json.getBytes("UTF-8");
                     java.net.DatagramSocket socket = new java.net.DatagramSocket();
                     socket.setBroadcast(true);
@@ -387,7 +390,7 @@ private void startUdpReceiver() {
                     int netType  = obj.optInt("netType");
                     String pIp = obj.optString("ip");
                     boolean android = obj.optInt("android") == 1;
-                    //Log.d(TAG, "@@@UDPReceive " + message);
+//                    Log.d(TAG, "@@@UDPReceive " + message);
                     if ("discovery".equals(stype)) {
                         if (pName != null && !pName.isEmpty() && pIp != null && !pIp.isEmpty()) {
                             updatePeer(pName, pIp, android);
@@ -553,17 +556,16 @@ private String getLocalIpAddress(int netType) {
 
 private String usersToString() {
     try {
-        org.json.JSONObject configObj = readJsonConfig();
-        configObj.put("peers", usersToJson());
-        return configObj.toString();
+        org.json.JSONObject obj = new org.json.JSONObject();
+        obj.put("peers", usersToJson());
+        return obj.toString();
     } catch (Exception e) { return ""; }
 }
 
 private void saveUsers() {
     try {
-        org.json.JSONObject configObj = readJsonConfig();
         configObj.put("peers", usersToJson());
-        saveConfig(configObj);
+        saveConfig();
     } catch (Exception e) {}
 }
 
@@ -572,9 +574,8 @@ public void saveCall(org.json.JSONObject obj) {
         lastCall = obj;
         lastCallTime = System.currentTimeMillis();
         lastCall.put("time", lastCallTime);
-        org.json.JSONObject obj1 = readJsonConfig();
-        obj1.put("lastCall", lastCall);
-        saveConfig(obj1);
+        configObj.put("lastCall", lastCall);
+        saveConfig();
     } catch (Exception e) {}
 }
 
@@ -603,27 +604,6 @@ private void createMyUser() {
     for (int i = 0; i < 3; i++) u.ip[i] = getLocalIpAddress(i);
     users.add(u);
 }
-/*private boolean isCppContextAlive() {
-    try {
-        // Делаем легкий холостой вызов JNI (eventId = 0).
-        // Если Qt и C++ живы в памяти — проверка мгновенно пройдет без ошибок!
-        sendDataToCpp(TeleLocService.this, 4, "*" );
-        return true;
-    } catch (UnsatisfiedLinkError | Exception e) {
-        // Если приложение смахнуто — мост разрушен.
-        // Java бесшумно перехватит ошибку и выдаст честный false!
-        return false;
-    }
-}
-
-void sendToCpp(int num, String message) {
-
-    if (!isCppContextAlive()) {
-        //m_isRunning = false;
-        return;
-        }
-    sendDataToCpp(TeleLocService.this, num, message);
-}*/
 void sendToCpp(int num, String message) {
     new Thread(() -> {
         try {
@@ -638,10 +618,7 @@ void sendToCpp(int num, String message) {
                     break;
                 case 1:
                     obj = msgobj;
-                /*    obj.put("type", "incoming_call");
-                    obj.put("data", message);
-                    obj.put("name", msgobj.optString("name"));
-                    obj.put("net_type", msgobj.optString("netType"));*/
+
                     break;
                 default: ;
             }

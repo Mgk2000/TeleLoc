@@ -675,8 +675,8 @@ ApplicationWindow {
                 contentItem: Text { text: "Сохранить"; color: "white"; font.bold: true; font.pixelSize: 14; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                 onClicked: {
                     if (settingsNameInput.text.trim() !== "") {
-                        netEngine.saveName(settingsNameInput.text)
-                        netEngine.saveSettings()
+                        netEngine.saveName(settingsNameInput.text, developer)
+                        //netEngine.saveSettings()
                     }
                     settingsDialog.close()
                 }

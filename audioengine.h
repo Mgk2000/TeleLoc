@@ -53,8 +53,11 @@ public:
     bool wasSound;
     int getMicLevel() const {return m_micLevel;}
     int getSpeakerLevel() const {return m_speakerLevel;}
-    void setMicLevel (int l) {m_micLevel = l;}
-    void setSpeakerLevel(int l) {m_speakerLevel = l;}
+    void setMicLevel (int l)
+    {
+        qDebug() << "@@@sound setNicLevel" << l;
+        m_micLevel = l;}
+    void setSpeakerLevel(int l);
     bool isRunning();
 
 #ifdef Q_OS_ANDROID
@@ -198,10 +201,10 @@ private:
 
     QThread m_workerThread;
     AudioWorker *m_worker = nullptr;
-
+    int noSoundCounter;
     void saveLevels (){m_savedMicLevel = m_micLevel; m_savedSpeakerLevel = m_speakerLevel;}
     void restoreLevels() {m_micLevel = m_savedMicLevel; m_speakerLevel = m_savedSpeakerLevel;}
-    void saveConfigLevels();
+    void saveConfigLevels(int mic, int speek);
 
     bool m_isEchoTestMode = false;
     QTimer speakerTimer;
@@ -216,4 +219,11 @@ int getSpeakerVolumePercentage(bool);
 //using namespace QNativeInterface;
 void setAndroidSystemMicMute(bool mute);
 void setSpeakerVolumePercentage(bool voice, int percentage, bool speakerphone);
+void playAndroidResSound(const QString &qrcPath, bool loop, bool isEarpiece);
+void stopAndroidResSound();
+void playStop();
+void playRing();
+void playRingBack();
+void playBusy();
+
 #endif // AUDIOENGINE_H

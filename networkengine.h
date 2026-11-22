@@ -42,14 +42,17 @@ struct CallInfo {
         return state != idle;
     }
 };
-void writeJsonConfig(const QJsonObject & obj);
-QJsonObject readJsonConfig();
+void readJsonConfig();
 QString configName();
 class NetworkEngine;
 extern bool developer;
 extern bool isTablet;
 extern NetworkEngine * netEngine;
 extern bool remoteControl;
+extern QJsonObject jsonConfig;
+void saveConfig();
+void saveConfig(const QJsonObject& obj);
+void debugConfig();
 class UsersModel;
 class NetworkEngine : public QObject
 {
@@ -64,7 +67,7 @@ public:
     Q_INVOKABLE void stopAudioCall();
     Q_INVOKABLE void sendMessage(const QString &targetPeer, const QString &text);
     Q_INVOKABLE QString getSavedName();
-    Q_INVOKABLE void saveName(const QString &name);
+    Q_INVOKABLE void saveName(const QString &name, bool _developer);
     Q_INVOKABLE QStringList getUsers(int netType);
     Q_INVOKABLE void debugUsers();
     Q_INVOKABLE void setDeveloper (bool d);
@@ -94,7 +97,6 @@ public:
     Q_INVOKABLE void masterStopRecording();
 
     void sendTCP(const QJsonObject &obj);
-    void configFromString(const QString & sconf);
     void setUsersModel(UsersModel* _model)
         {usersModel = _model;}
     void incomingCall();
@@ -104,6 +106,7 @@ public:
     void sendDataByTcp(const QString &name, QByteArray data, QString targetIp, int port);
     void setRemoteMicLevel (int level);
     void setRemoteSpeakerLevel(int level);
+    void synchronizeConfig();
 signals:
     void peerListChanged();
     void messageReceived(const QString &fromIp, const QString &message);
@@ -133,19 +136,16 @@ private slots:
 
 #endif
 private:
-    void readConfig(bool readAll);
+    void getConfig(bool readAll);
     void savePeersToConfig();
     QTcpServer *tcpServer;
-    QTcpSocket *tcpSocket;
+    //QTcpSocket *tcpSocket;
     QTcpSocket *tcpClientSocket;
     QUdpSocket *udpSocket;
 
     QList<UserInfo> m_users;
     const int PORT = 28000;
 
-    QSoundEffect *m_ringbackTone;
-    QSoundEffect *m_busyTone;
-    QSoundEffect *m_incomingRing;
     bool pendingCall = false;
     void reject(const QString & ip);
     void rejectBusy(const QString & ip);
@@ -158,7 +158,7 @@ private:
     void m_unixStartServer();
     void unixSendAlivePing();
     bool firstAlive = true;
-    void sendCommandToTeleLocService(int commandId, const QString &payload);
+    void sendCommandToTeleLocService(int commandId, const QJsonObject & obj);
     void bindCppProcessToWiFi();
 #else
     QTcpServer ringServer;
