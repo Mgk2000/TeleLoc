@@ -27,6 +27,7 @@ Popup {
     property string callerName: ""
     property int callNetType: -1
     property bool isIncoming: true
+    property string stime :""
 
     function setSpekVal(val) {
         speakerSpinBox.value = val
@@ -64,13 +65,30 @@ Popup {
             console.log("@@@sound QML RemoteSpeakerLevel ", level)
             speakerLevel = level
         }
+        function onUpdateSpeakerTimer(s) {
+            stime = s
+        }
     }
 
     background: Rectangle {
-        color: "#291444" // Глубокий графитовый фон вместо старого ядовито-зеленого
+        color: "#291444"
         anchors.fill: parent
     }
-
+    Rectangle {
+    color: "#291444"
+    id: speakertimer
+    anchors.top: parent.top
+    anchors.topMargin: developer ? parent.height * 0.46 : parent.height * 0.14
+    anchors.horizontalCenter: parent.horizontalCenter
+    height: 40
+    width: 180
+    Text  {
+        text: stime
+        font.pixelSize: 25
+        color : "#cc77aa"
+        anchors.centerIn: parent
+    }
+    }
     contentItem: Item {
         anchors.fill: parent
 
@@ -501,6 +519,7 @@ Popup {
         micSpinBox.value = callScreenPopup.micLevel
         speakerSpinBox.value = callScreenPopup.speakerLevel
         remoteCheckbox.checked = false
+        stime  =""
     }
     onClosed: {
         remoteCheckbox.checked = false

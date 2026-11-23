@@ -196,6 +196,7 @@ signals:
     void remoteSetMicLevel(int);
     void remoteSetSpeakerLevel(int);
     void showAttenuator(int);
+    void updateSpeakerTimer(const QString &stimer);
 private:
     void readLevels();
 
@@ -208,6 +209,7 @@ private:
 
     bool m_isEchoTestMode = false;
     QTimer speakerTimer;
+    int speakSecs;
 private slots:
     void onSpeakerTick();
     void saveAttenuatedSpeakerLevel(float l);

@@ -95,6 +95,12 @@ qt_add_qml_module(appTeleLoc
         ringtone.ogg
         ringback.ogg
         busy.ogg
+        icon/dacha0.png
+        icon/Back.svg
+        icon/Lan.svg
+        icon/Hotspot.svg
+        icon/Wifidirect.svg
+        icon/Bluetooth.svg
         RESOURCES android/src/org/qtproject/example/appTeleLoc/TeleLocService.java
         RESOURCES android/src/org/qtproject/example/appTeleLoc/TeleLocWakeReceiver.java
         RESOURCES qtquickcontrols2.conf

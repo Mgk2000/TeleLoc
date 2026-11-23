@@ -93,6 +93,7 @@ void AudioEngine::startRecording(const QString &targetIp)
     m_worker->setEchoTest(m_isEchoTestMode);
     m_worker->wasSound = false;
     noSoundCounter = 0;
+    speakSecs = 0;
     speakerTimer.start();
 
     // Безопасно инициализируем и запускаем Oboe внутри контекста QThread
@@ -101,6 +102,7 @@ void AudioEngine::startRecording(const QString &targetIp)
             saveAudio();
             m_worker->startAudio();
         }, Qt::QueuedConnection);
+    speakSecs = 0;
 }
 
 void AudioEngine::stop()
@@ -250,13 +252,21 @@ void AudioEngine::onSpeakerTick()
             noSoundCounter = 0;
         else  {
             noSoundCounter ++;
-            if (noSoundCounter >=1000)
-            this->stop();
+            if (noSoundCounter >=3)
+               this->stop();
         }
     }
     m_worker->speakerDataCount = 0;
     m_sampleCounter = 0;
     emit showAttenuator(m_autoVolumeAttenuator * 100);
+    speakSecs ++;
+    int hh = speakSecs / 3600;
+    int mm = (speakSecs / 60) - hh * 60;
+    int ss = speakSecs - hh *  3600 - mm * 60;
+   // qDebug () << "@@@time" << "hh=" << hh << "mm" << mm << "ss=" << ss;
+    QTime t(hh, mm, ss);
+    QString stime  =  t.toString("hh:mm:ss");
+    emit updateSpeakerTimer(stime);
 }
 
 void AudioEngine::saveAttenuatedSpeakerLevel(float l)
@@ -478,10 +488,11 @@ void AudioWorker::onReadyReadUdp()
             int sample = pcmPtr[i];
             if (sample < 0) sample = -sample;
             if (sample > maxAmp) maxAmp = sample;
+            if (sample)
+                m_sampleCounter++;
 
             if (m_preventWhistle) {
                 m_yearlySampleSum += sample;
-                m_sampleCounter++;
             }
         }
 

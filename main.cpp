@@ -44,10 +44,11 @@ void applyOrientationBasedOnDeviceType() {
     // 3. Задаем ориентацию:
     // 0 = SCREEN_ORIENTATION_LANDSCAPE (альбомная)
     // 1 = SCREEN_ORIENTATION_PORTRAIT (книжная)
-    jint requestedOrientation = isTablet ? 0 : 1;
+    //jint requestedOrientation = isTablet ? 0 : 1;
 
     // Принудительно устанавливаем ориентацию
-    activity.callMethod<void>("setRequestedOrientation", "(I)V", requestedOrientation);
+    if (!isTablet)
+        activity.callMethod<void>("setRequestedOrientation", "(I)V", 1);
 #endif
 }
 #include <QGuiApplication>

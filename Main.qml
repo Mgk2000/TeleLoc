@@ -286,13 +286,17 @@ ApplicationWindow {
             property string peerIpDirect: ""
 
             // ВЕРХНИЙ ТУЛБАР АБОНЕНТА: Кнопка «Назад», Звонки и Запись WAV
+            /*Rectangle {
+                height:60
+            }*/
+
             header: Rectangle {
                 width: parent.width
                 height: 56
-                color: "#1e1e1e"
+                color: "#ff1e1e"
 
                 Rectangle {
-                    width: parent.width; height: 1; color: "#2d2d2d"
+                    width: parent.width; height: 100; color: "#2d2d2d"
                     anchors.bottom: parent.bottom
                 }
 
@@ -307,48 +311,60 @@ ApplicationWindow {
                         id: backButton
                         Layout.preferredWidth: 60
                         Layout.preferredHeight: 60
+                        icon.color: "white"
+                        icon.source: "icon/Back.svg"
+                        icon.width : 60
+                        icon.height: 60
+
                         background: Rectangle {
-                            color: backButton.pressed ? "#2d2d2d" : "transparent"
-                            radius: 20
+                            color:"#2d2d2d"
+                            radius: 1
                         }
-                        contentItem: Text {
+/*                        contentItem: Text {
                             text: "⬅️"
                             color: "#2f8ccb"
                             font.pixelSize: 40
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
-                        }
+                        }*/
                         onClicked: {
                             window.activeChatPeer = ""
                             mainStack.pop() // Возврат на главный экран
                         }
                     }
-
+                    Rectangle {
                     // Имя абонента, с которым ведется работа
+                        width:200
                     Text {
                         text: peerPageRoot.peerName
                         color: "#ffffff"
                         font.pixelSize: 16
                         font.weight: Font.Bold
-                        Layout.fillWidth: true
+                       // Layout.fillWidth: true
                         elide: Text.ElideRight
                         verticalAlignment: Text.AlignVCenter
                     }
+                    }
+                }
+                RowLayout {
+                    y:60
+                    //anchors.fill: parent
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: 12
+                    spacing: 6
+
 
                     // --- БЛОК КНОПОК ЗВОНКОВ ПО СЕТЯМ (ИЗ СТАРОГО USERSLIST) ---
 
                     // Кнопка 1: Локальная сеть (Роутер) — Зеленая
                     Button {
                         enabled: peerPageRoot.peerIpLocal !== ""
-                        Layout.preferredWidth: 60
-                        Layout.preferredHeight: 60
-                        background: Rectangle {
-                            color: parent.enabled ? (parent.pressed ? "#1e5a3c" : "#2e7d32") : "#252525"
-                            radius: 8
-                            border.color: parent.enabled ? "#4caf50" : "#333333"
-                            border.width: 1
-                        }
-                        contentItem: Text { text: "🏠"; font.pixelSize: 40; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; opacity: parent.enabled ? 1.0 : 0.2 }
+                        Layout.preferredWidth: 100
+                        Layout.preferredHeight: 100
+                        icon.color: "transparent"
+                        icon.source: "icon/dacha0.png" // путь к файлу в ресурсах или локально
+                        icon.width: 100
+                        icon.height: 100
                         onClicked: {
                             customCallScreen.callerName = peerPageRoot.peerName
                             customCallScreen.callNetType = 0
@@ -362,9 +378,9 @@ ApplicationWindow {
 
                     // Кнопка 2: Хот-спот — Голубая
                     Button {
-                        enabled: peerPageRoot.peerIpSpot !== ""
-                        Layout.preferredWidth: 60
-                        Layout.preferredHeight: 60
+                       // enabled: peerPageRoot.peerIpSpot !== ""
+                        Layout.preferredWidth: 100
+                        Layout.preferredHeight: 100
                         background: Rectangle {
                             color: parent.enabled ? (parent.pressed ? "#0f547a" : "#0277bd") : "#252525"
                             radius: 8
@@ -385,9 +401,9 @@ ApplicationWindow {
 
                     // Кнопка 3: Wi-Fi Direct — Фиолетовая
                     Button {
-                        enabled: peerPageRoot.peerIpDirect !== ""
-                        Layout.preferredWidth: 60
-                        Layout.preferredHeight: 60
+                        //enabled: peerPageRoot.peerIpDirect !== ""
+                        Layout.preferredWidth: 100
+                        Layout.preferredHeight: 100
                         background: Rectangle {
                             color: parent.enabled ? (parent.pressed ? "#4a148c" : "#6a1b9a") : "#252525"
                             radius: 8
@@ -442,6 +458,91 @@ ApplicationWindow {
                     }*/
 
                 }
+                RowLayout {
+                    spacing: 10
+
+                    // Шаблон кнопки вызова с иконкой и подписью
+                    component CallNetButton: Button {
+                        Layout.preferredWidth: 78
+                        Layout.preferredHeight: 72
+
+                        // Размещаем текст строго под иконкой
+                        display: AbstractButton.TextUnderIcon
+                        spacing: 4
+
+                        icon.width: 28
+                        icon.height: 28
+                        // Активная иконка белая, неактивная — читаемая серая
+                        icon.color: enabled ? "#ffffff" : "#6b6b6b"
+
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+
+                        // Переопределяем contentItem, чтобы настроить цвет текста в состоянии disabled
+                        contentItem: ColumnLayout {
+                            spacing: 4
+                            Image {
+                                Layout.alignment: Qt.AlignHCenter
+                                source: parent.parent.icon.source
+                                sourceSize.width: parent.parent.icon.width
+                                sourceSize.height: parent.parent.icon.height
+                                // Для перекраски SVG в Qt 6 используем MultiEffect или layer (см. пояснение ниже)
+                                opacity: parent.parent.enabled ? 1.0 : 0.42
+                            }
+                            Text {
+                                Layout.alignment: Qt.AlignHCenter
+                                text: parent.parent.text
+                                font: parent.parent.font
+                                color: parent.parent.enabled ? "#e0e0e0" : "#6b6b6b"
+                                horizontalAlignment: Text.AlignHCenter
+                            }
+                        }
+
+                        background: Rectangle {
+                            color: !parent.enabled ? "#222222" : (parent.pressed ? "#444444" : "#2d2d2d")
+                            border.color: parent.enabled ? "#4a4a4a" : "#2a2a2a"
+                            border.width: 1
+                            radius: 4
+                        }
+                    }
+
+                    // 1. Вызов по локалке
+                    CallNetButton {
+                        id: lanCallButton
+                        text: "Локалка"
+                        icon.source: "icon/Lan.svg"
+                        enabled: true
+                        onClicked: console.log("Звонок по локальной сети")
+                    }
+
+                    // 2. Вызов по хот-споту
+                    CallNetButton {
+                        id: hotspotCallButton
+                        text: "Хот-спот"
+                        icon.source: "icon/Hotspot.svg"
+                        enabled: false // неактивная кнопка: иконка и подпись остаются хорошо различимыми
+                        onClicked: console.log("Звонок по хот-споту")
+                    }
+
+                    // 3. Вызов по Wi-Fi Direct
+                    CallNetButton {
+                        id: wifiDirectCallButton
+                        text: "Wi-Fi Direct"
+                        icon.source: "icon/WifiDirect.svg"
+                        enabled: true
+                        onClicked: console.log("Звонок по Wi-Fi Direct")
+                    }
+
+                    // 4. Вызов по Bluetooth
+                    CallNetButton {
+                        id: bluetoothCallButton
+                        text: "Bluetooth"
+                        icon.source: "icon/Bluetooth.svg"
+                        enabled: false
+                        onClicked: console.log("Звонок по Bluetooth")
+                    }
+                }
+
             }
             // История переписки строго с данным абонентом
             ListView {
