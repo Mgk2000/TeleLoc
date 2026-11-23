@@ -99,7 +99,7 @@ qt_add_qml_module(appTeleLoc
         icon/Back.svg
         icon/Lan.svg
         icon/Hotspot.svg
-        icon/Wifidirect.svg
+        icon/WifiDirect.svg
         icon/Bluetooth.svg
         RESOURCES android/src/org/qtproject/example/appTeleLoc/TeleLocService.java
         RESOURCES android/src/org/qtproject/example/appTeleLoc/TeleLocWakeReceiver.java

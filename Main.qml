@@ -354,194 +354,147 @@ ApplicationWindow {
                     spacing: 6
 
 
-                    // --- БЛОК КНОПОК ЗВОНКОВ ПО СЕТЯМ (ИЗ СТАРОГО USERSLIST) ---
-
-                    // Кнопка 1: Локальная сеть (Роутер) — Зеленая
-                    Button {
-                        enabled: peerPageRoot.peerIpLocal !== ""
-                        Layout.preferredWidth: 100
-                        Layout.preferredHeight: 100
-                        icon.color: "transparent"
-                        icon.source: "icon/dacha0.png" // путь к файлу в ресурсах или локально
-                        icon.width: 100
-                        icon.height: 100
-                        onClicked: {
-                            customCallScreen.callerName = peerPageRoot.peerName
-                            customCallScreen.callNetType = 0
-                            customCallScreen.isIncoming = false
-                            customCallScreen.micLevel = audioEngine.getMicLevel()
-                            customCallScreen.speakerLevel = audioEngine.getSpeakerLevel()
-                            customCallScreen.open()
-                            console.log("Звонок по LAN на " + peerPageRoot.peerIpLocal)
-                        }
-                    }
-
-                    // Кнопка 2: Хот-спот — Голубая
-                    Button {
-                       // enabled: peerPageRoot.peerIpSpot !== ""
-                        Layout.preferredWidth: 100
-                        Layout.preferredHeight: 100
-                        background: Rectangle {
-                            color: parent.enabled ? (parent.pressed ? "#0f547a" : "#0277bd") : "#252525"
-                            radius: 8
-                            border.color: parent.enabled ? "#03a9f4" : "#333333"
-                            border.width: 1
-                        }
-                        contentItem: Text { text: "📱"; font.pixelSize: 40; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; opacity: parent.enabled ? 1.0 : 0.2 }
-                        onClicked: {
-                            customCallScreen.callerName = peerPageRoot.peerName
-                            customCallScreen.callNetType = 1
-                            customCallScreen.isIncoming = false
-                            customCallScreen.micLevel = audioEngine.getMicLevel()
-                            customCallScreen.speakerLevel = audioEngine.getSpeakerLevel()
-                            customCallScreen.open()
-                            console.log("Звонок по AP на " + peerPageRoot.peerIpSpot)
-                        }
-                    }
-
-                    // Кнопка 3: Wi-Fi Direct — Фиолетовая
-                    Button {
-                        //enabled: peerPageRoot.peerIpDirect !== ""
-                        Layout.preferredWidth: 100
-                        Layout.preferredHeight: 100
-                        background: Rectangle {
-                            color: parent.enabled ? (parent.pressed ? "#4a148c" : "#6a1b9a") : "#252525"
-                            radius: 8
-                            border.color: parent.enabled ? "#9c27b0" : "#333333"
-                            border.width: 1
-                        }
-                        contentItem: Text { text: "⚡"; font.pixelSize: 40; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; opacity: parent.enabled ? 1.0 : 0.2 }
-                        onClicked: {
-                            customCallScreen.callerName = peerPageRoot.peerName
-                            customCallScreen.callNetType = 2
-                            customCallScreen.isIncoming = false
-                            customCallScreen.micLevel = audioEngine.getMicLevel()
-                            customCallScreen.speakerLevel = audioEngine.getSpeakerLevel()
-                            customCallScreen.open()
-                            console.log("Звонок по Direct на " + peerPageRoot.peerIpDirect)
-                        }
-                    }
-
-                    // Кнопка 4: Запись аудио разговора (btnRecord) — Сдержанная красная
-                /*    Button {
-                        id: btnRecord
-                        Layout.preferredWidth: 60
-                        Layout.preferredHeight: 60
-                        checkable: true
-                        checked: false
-                        visible : developer
-                        onCheckedChanged: {
-                            if (checked) {
-                                netEngine.masterStartRecording()
-                            } else {
-                                netEngine.masterStopRecording()
-                            }
-                        }
-
-                        background: Rectangle {
-                            color: btnRecord.checked ? "#331111" : "#252525"
-                            border.color: btnRecord.checked ? "#ef5350" : "#444444"
-                            border.width: 1
-                            radius: 8
-                        }
-
-                        contentItem: Item {
-                            anchors.fill: parent
-                            Rectangle {
-                                anchors.centerIn: parent
-                                width: btnRecord.checked ? 12 : 10
-                                height: btnRecord.checked ? 12 : 10
-                                radius: btnRecord.checked ? 2 : 5
-                                color: "#ef5350"
-                            }
-                        }
-                    }*/
-
+                    // Можно также добавить это свойство на уровень peerPageRoot:
+                    // property bool isTablet: Screen.width >= 600
                 }
-                RowLayout {
-                    spacing: 10
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: peerPageRoot.isTablet ? 12 : 6
+                        y: 100
+                        // Шаблон кнопки вызова с адаптацией под смартфон и планшет
+                        component CallNetButton: Button {
+                            property bool isTablet: false
+                            property color activeColor: "#2d2d2d"
+                            property color pressedColor: "#444444"
+                            property color activeBorderColor: "#4a4a4a"
 
-                    // Шаблон кнопки вызова с иконкой и подписью
-                    component CallNetButton: Button {
-                        Layout.preferredWidth: 78
-                        Layout.preferredHeight: 72
+                            // На планшете — строго 100x100, на смартфоне — резиновая ширина под экран
+                            Layout.fillWidth: !isTablet
+                            Layout.preferredWidth: isTablet ? 100 : -1
+                            Layout.minimumWidth: isTablet ? 100 : 68
+                            Layout.maximumWidth: isTablet ? 100 : 92
+                            Layout.preferredHeight: isTablet ? 100 : 82
 
-                        // Размещаем текст строго под иконкой
-                        display: AbstractButton.TextUnderIcon
-                        spacing: 4
+                            icon.width: isTablet ? 36 : 30
+                            icon.height: isTablet ? 36 : 30
 
-                        icon.width: 28
-                        icon.height: 28
-                        // Активная иконка белая, неактивная — читаемая серая
-                        icon.color: enabled ? "#ffffff" : "#6b6b6b"
+                            font.pixelSize: isTablet ? 12 : 11
+                            font.weight: Font.Medium
 
-                        font.pixelSize: 11
-                        font.weight: Font.Medium
-
-                        // Переопределяем contentItem, чтобы настроить цвет текста в состоянии disabled
-                        contentItem: ColumnLayout {
-                            spacing: 4
-                            Image {
-                                Layout.alignment: Qt.AlignHCenter
-                                source: parent.parent.icon.source
-                                sourceSize.width: parent.parent.icon.width
-                                sourceSize.height: parent.parent.icon.height
-                                // Для перекраски SVG в Qt 6 используем MultiEffect или layer (см. пояснение ниже)
-                                opacity: parent.parent.enabled ? 1.0 : 0.42
+                            background: Rectangle {
+                                color: !parent.enabled ? "#252525" : (parent.pressed ? parent.pressedColor : parent.activeColor)
+                                radius: 8
+                                border.color: parent.enabled ? parent.activeBorderColor : "#333333"
+                                border.width: 1
                             }
-                            Text {
-                                Layout.alignment: Qt.AlignHCenter
-                                text: parent.parent.text
-                                font: parent.parent.font
-                                color: parent.parent.enabled ? "#e0e0e0" : "#6b6b6b"
-                                horizontalAlignment: Text.AlignHCenter
+
+                            contentItem: ColumnLayout {
+                                spacing: parent.parent.isTablet ? 6 : 4
+                                Item { Layout.fillHeight: true }
+                                Image {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    source: parent.parent.icon.source
+                                    sourceSize.width: parent.parent.icon.width
+                                    sourceSize.height: parent.parent.icon.height
+                                    opacity: parent.parent.enabled ? 1.0 : 0.42
+                                }
+                                Text {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    Layout.fillWidth: true
+                                    text: parent.parent.text
+                                    font: parent.parent.font
+                                    color: parent.parent.enabled ? "#ffffff" : "#6b6b6b"
+                                    horizontalAlignment: Text.AlignHCenter
+                                    elide: Text.ElideRight
+                                }
+                                Item { Layout.fillHeight: true }
                             }
                         }
 
-                        background: Rectangle {
-                            color: !parent.enabled ? "#222222" : (parent.pressed ? "#444444" : "#2d2d2d")
-                            border.color: parent.enabled ? "#4a4a4a" : "#2a2a2a"
-                            border.width: 1
-                            radius: 4
+                        // Кнопка 1: Локальная сеть (Роутер) — Зеленая
+                        CallNetButton {
+                            isTablet: peerPageRoot.isTablet
+                            enabled: peerPageRoot.peerIpLocal !== ""
+                            text: "Локалка"
+                            icon.source: "icon/Lan.svg"
+                            activeColor: "#2e7d32"
+                            pressedColor: "#1b5e20"
+                            activeBorderColor: "#4caf50"
+
+                            onClicked: {
+                                customCallScreen.callerName = peerPageRoot.peerName
+                                customCallScreen.callNetType = 0
+                                customCallScreen.isIncoming = false
+                                customCallScreen.micLevel = audioEngine.getMicLevel()
+                                customCallScreen.speakerLevel = audioEngine.getSpeakerLevel()
+                                customCallScreen.open()
+                                console.log("Звонок по LAN на " + peerPageRoot.peerIpLocal)
+                            }
+                        }
+
+                        // Кнопка 2: Хот-спот — Голубая
+                        CallNetButton {
+                            isTablet: peerPageRoot.isTablet
+                            // enabled: peerPageRoot.peerIpSpot !== ""
+                            text: "Хот-спот"
+                            icon.source: "icon/Hotspot.svg"
+                            activeColor: "#0277bd"
+                            pressedColor: "#0f547a"
+                            activeBorderColor: "#03a9f4"
+
+                            onClicked: {
+                                customCallScreen.callerName = peerPageRoot.peerName
+                                customCallScreen.callNetType = 1
+                                customCallScreen.isIncoming = false
+                                customCallScreen.micLevel = audioEngine.getMicLevel()
+                                customCallScreen.speakerLevel = audioEngine.getSpeakerLevel()
+                                customCallScreen.open()
+                                console.log("Звонок по AP на " + peerPageRoot.peerIpSpot)
+                            }
+                        }
+
+                        // Кнопка 3: Wi-Fi Direct — Фиолетовая
+                        CallNetButton {
+                            isTablet: peerPageRoot.isTablet
+                            // enabled: peerPageRoot.peerIpDirect !== ""
+                            text: "Wi-Fi Direct"
+                            icon.source: "icon/WifiDirect.svg"
+                            activeColor: "#6a1b9a"
+                            pressedColor: "#4a148c"
+                            activeBorderColor: "#9c27b0"
+
+                            onClicked: {
+                                customCallScreen.callerName = peerPageRoot.peerName
+                                customCallScreen.callNetType = 2
+                                customCallScreen.isIncoming = false
+                                customCallScreen.micLevel = audioEngine.getMicLevel()
+                                customCallScreen.speakerLevel = audioEngine.getSpeakerLevel()
+                                customCallScreen.open()
+                                console.log("Звонок по Direct на " + peerPageRoot.peerIpDirect)
+                            }
+                        }
+
+                        // Кнопка 4: Bluetooth — Индиго / Темно-синяя
+                        CallNetButton {
+                            isTablet: peerPageRoot.isTablet
+                            // enabled: peerPageRoot.peerBtAddress !== ""
+                            text: "Bluetooth"
+                            icon.source: "icon/Bluetooth.svg"
+                            activeColor: "#283593"
+                            pressedColor: "#1a237e"
+                            activeBorderColor: "#5c6bc0"
+
+                            onClicked: {
+                                customCallScreen.callerName = peerPageRoot.peerName
+                                customCallScreen.callNetType = 3
+                                customCallScreen.isIncoming = false
+                                customCallScreen.micLevel = audioEngine.getMicLevel()
+                                customCallScreen.speakerLevel = audioEngine.getSpeakerLevel()
+                                customCallScreen.open()
+                                console.log("Звонок по Bluetooth")
+                            }
                         }
                     }
-
-                    // 1. Вызов по локалке
-                    CallNetButton {
-                        id: lanCallButton
-                        text: "Локалка"
-                        icon.source: "icon/Lan.svg"
-                        enabled: true
-                        onClicked: console.log("Звонок по локальной сети")
-                    }
-
-                    // 2. Вызов по хот-споту
-                    CallNetButton {
-                        id: hotspotCallButton
-                        text: "Хот-спот"
-                        icon.source: "icon/Hotspot.svg"
-                        enabled: false // неактивная кнопка: иконка и подпись остаются хорошо различимыми
-                        onClicked: console.log("Звонок по хот-споту")
-                    }
-
-                    // 3. Вызов по Wi-Fi Direct
-                    CallNetButton {
-                        id: wifiDirectCallButton
-                        text: "Wi-Fi Direct"
-                        icon.source: "icon/WifiDirect.svg"
-                        enabled: true
-                        onClicked: console.log("Звонок по Wi-Fi Direct")
-                    }
-
-                    // 4. Вызов по Bluetooth
-                    CallNetButton {
-                        id: bluetoothCallButton
-                        text: "Bluetooth"
-                        icon.source: "icon/Bluetooth.svg"
-                        enabled: false
-                        onClicked: console.log("Звонок по Bluetooth")
-                    }
-                }
 
             }
             // История переписки строго с данным абонентом
