@@ -1,26 +1,49 @@
 package org.qtproject.example.appTeleLoc;
 
+import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
-import android.os.Build;
-import android.os.IBinder;
-import android.util.Log;
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
-import java.net.ServerSocket;
-import java.net.Socket;
-import java.io.InputStream;
-import java.util.ArrayList;
-import java.util.Enumeration;
-import java.util.List;
+import android.content.pm.ServiceInfo;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
+import android.net.wifi.WifiManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Enumeration;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class TeleLocService extends android.app.Service {
     private static final String TAG = "TeleLocService";
@@ -28,98 +51,130 @@ public class TeleLocService extends android.app.Service {
 
     public static TeleLocService getInstance() { return instance; }
 
-    private class UserInfo {
+    private static class UserInfo {
         String name = "";
         String[] ip = {"", "", ""};
         long lastPing = 0;
-        boolean android;
+        boolean android = true;
+
         public void setName(String newName) { this.name = newName; }
     }
-    org.json.JSONObject configObj;
-    private List<UserInfo> users = new ArrayList<>();
+
+    private JSONObject configObj = new JSONObject();
+    private final List<UserInfo> users = Collections.synchronizedList(new ArrayList<>());
+
     public static final String CHANNEL_ID_SILENT = "TeleLocSilentChannel";
     public static final String CHANNEL_ID_VOIP = "TeleLocVoipChannel";
     public static final int NOTIFICATION_ID = 9999;
-    private ServerSocket m_serverSocket;
-    private boolean m_isRunning = false;
-    private android.os.PowerManager.WakeLock m_wakeLock = null;
-    private android.net.wifi.WifiManager.MulticastLock m_multicastLock = null;
-    private android.net.wifi.WifiManager.WifiLock m_wifiLock = null;
-    private int TCP_PORT = 28501;
-    private ServerSocket serverSocket;
-    private Thread serverThread;
-    String configPath = "";
-    org.json.JSONObject lastCall = null;
-    long lastCallTime = 0;
-    public int cnt = 0;
-    public void readJsonConfig() {
-        try {
-            java.io.File file = new java.io.File(configPath);
-            if (file.exists()) {
-                java.io.FileInputStream fis = new java.io.FileInputStream(file);
-                byte[] data = new byte[(int) file.length()];
-                fis.read(data);
-                fis.close();
-                configObj = new org.json.JSONObject(new String(data, "UTF-8"));
-            }
-        } catch (Exception e) { Log.e(TAG, "Ошибка чтения JSON: " + e.getMessage()); }
-    }
-    private void excludeUserDups(int ind){
-        UserInfo ui = users.get(ind);
-//        Log.w(TAG, "@@@Exclude " + ui.name + " " + ui.ip[0]);
-        for (int i =0; i< users.size(); i++)
-        {
-            if (i == ind) continue;
-            UserInfo u = users.get(i);
- //           Log.d(TAG,"@@@excl " + i + u.name + " " + u.ip[0] + (u.ip[0] == ui.ip[0]));
-            if (u.name.equals(ui.name) || (!u.ip[0].equals("") && u.ip[0].equals(ui.ip[0]))
-                         || (!u.ip[1].equals("") && u.ip[1].equals(ui.ip[1]))
-                         || (!u.ip[2].equals("") && u.ip[2].equals(ui.ip[2])))
-                {
- //                   Log.d(TAG, "@@@Excl removed");
-                    users.remove(i); i--;}
 
+    private volatile boolean m_isRunning = false;
+
+    private PowerManager.WakeLock m_wakeLock = null;
+    private WifiManager.MulticastLock m_multicastLock = null;
+    private WifiManager.WifiLock m_wifiLock = null;
+
+    private static final int TCP_PORT = 28501;
+    private static final int UDP_PORT = 28001;
+
+    private ServerSocket serverSocket;
+    private DatagramSocket udpSocket;
+
+    private Thread serverThread;
+    private Thread discoveryThread;
+    private Thread udpThread;
+
+    private ExecutorService cppSenderExecutor;
+    private ConnectivityManager.NetworkCallback wifiCallback;
+
+    private String configPath = "";
+    private JSONObject lastCall = null;
+    private long lastCallTime = 0;
+    public int cnt = 0;
+
+    public synchronized void readJsonConfig() {
+        try {
+            File file = new File(configPath);
+            if (file.exists()) {
+                try (FileInputStream fis = new FileInputStream(file)) {
+                    byte[] data = new byte[(int) file.length()];
+                    int read = fis.read(data);
+                    if (read > 0) {
+                        configObj = new JSONObject(new String(data, 0, read, StandardCharsets.UTF_8));
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Ошибка чтения JSON: " + e.getMessage());
         }
     }
-    public void saveConfig() {
-        try {
-            java.io.FileOutputStream fos = new java.io.FileOutputStream(configPath);
-          //  Log.d(TAG, "@@@Configpath JAVA=" + configPath);
-          //  Log.d(TAG, "@@@saveConfig " + configObj.getBoolean("developer"));
-            fos.write(configObj.toString().getBytes("UTF-8"));
-            fos.close();
-        } catch (Exception e) { Log.e(TAG, "saveConfig error: " + e.getMessage()); }
-    }
 
-    public void readConfig() {
+private void excludeUserDups(int ind) {
+    synchronized (users) {
+        if (ind < 0 || ind >= users.size()) return;
+        UserInfo ui = users.get(ind);
+        for (int i = 0; i < users.size(); i++) {
+            if (i == ind) continue;
+            UserInfo u = users.get(i);
+            if (u.name.equals(ui.name)
+                    || (!u.ip[0].isEmpty() && u.ip[0].equals(ui.ip[0]))
+                    || (!u.ip[1].isEmpty() && u.ip[1].equals(ui.ip[1]))
+                    || (!u.ip[2].isEmpty() && u.ip[2].equals(ui.ip[2]))) {
+                users.remove(i);
+                if (i < ind) ind--;
+                i--;
+            }
+        }
+    }
+}
+
+    public synchronized void saveConfig() {
+        try (FileOutputStream fos = new FileOutputStream(configPath)) {
+            fos.write(configObj.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            Log.e(TAG, "saveConfig error: " + e.getMessage());
+        }
+    }
+    public synchronized void readConfig() {
         try {
             readJsonConfig();
-            users.clear();
-            org.json.JSONArray peerArr = configObj.getJSONArray("peers");
-            for (int i = 0; i < peerArr.length(); i++) {
-                    org.json.JSONObject peer = peerArr.getJSONObject(i);
-                    UserInfo user = new UserInfo();
-                    user.name = peer.optString("name");
-                    user.lastPing = peer.optLong("lastPing");
-                    user.android = peer.optBoolean("android", true);
-                    org.json.JSONArray ipArr = peer.getJSONArray("ip");
-                    for (int j = 0; j < 3; j++) user.ip[j] = ipArr.getString(j);
-                    users.add(user);
+            synchronized (users) {
+                users.clear();
+                JSONArray peerArr = configObj.optJSONArray("peers");
+                if (peerArr != null) {
+                    for (int i = 0; i < peerArr.length(); i++) {
+                        JSONObject peer = peerArr.getJSONObject(i);
+                        UserInfo user = new UserInfo();
+                        user.name = peer.optString("name");
+                        user.lastPing = peer.optLong("lastPing");
+                        user.android = peer.optBoolean("android", true);
+                        JSONArray ipArr = peer.optJSONArray("ip");
+                        if (ipArr != null) {
+                            for (int j = 0; j < 3 && j < ipArr.length(); j++) {
+                                user.ip[j] = ipArr.optString(j, "");
+                            }
+                        }
+                        users.add(user);
+                    }
+                }
             }
             lastCall = configObj.optJSONObject("lastCall");
-            }
-        catch (Exception e) { Log.e(TAG, "readConfig error: " + e.getMessage()); }
+        } catch (Exception e) {
+            Log.e(TAG, "readConfig error: " + e.getMessage());
+        }
     }
 
     public void createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (manager != null) {
-                NotificationChannel silentChannel = new NotificationChannel(CHANNEL_ID_SILENT, "Дежурный режим рации", NotificationManager.IMPORTANCE_LOW);
+                NotificationChannel silentChannel = new NotificationChannel(
+                        CHANNEL_ID_SILENT, "Дежурный режим рации", NotificationManager.IMPORTANCE_LOW);
                 silentChannel.setSound(null, null);
                 silentChannel.enableVibration(false);
                 manager.createNotificationChannel(silentChannel);
-                NotificationChannel voipChannel = new NotificationChannel(CHANNEL_ID_VOIP, "Входящие вызовы TeleLoc", NotificationManager.IMPORTANCE_HIGH);
+
+                NotificationChannel voipChannel = new NotificationChannel(
+                        CHANNEL_ID_VOIP, "Входящие вызовы TeleLoc", NotificationManager.IMPORTANCE_HIGH);
                 voipChannel.enableVibration(true);
                 voipChannel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
                 manager.createNotificationChannel(voipChannel);
@@ -128,517 +183,615 @@ public class TeleLocService extends android.app.Service {
     }
 
     public Notification createVoipNotification(String text, PendingIntent fullScreenIntent, boolean isRealCall) {
-        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? new Notification.Builder(this, isRealCall ? CHANNEL_ID_VOIP : CHANNEL_ID_SILENT) : new Notification.Builder(this);
-        builder.setContentTitle("TeleLoc Рация").setContentText(text).setSmallIcon(android.R.drawable.ic_menu_call);
+        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(this, isRealCall ? CHANNEL_ID_VOIP : CHANNEL_ID_SILENT)
+                : new Notification.Builder(this);
+
+        builder.setContentTitle("TeleLoc Рация")
+                .setContentText(text)
+                .setSmallIcon(android.R.drawable.ic_menu_call);
+
         if (isRealCall && fullScreenIntent != null) {
-            builder.setCategory(Notification.CATEGORY_CALL).setPriority(Notification.PRIORITY_MAX).setFullScreenIntent(fullScreenIntent, true).setAutoCancel(true).setOngoing(true);
+            builder.setCategory(Notification.CATEGORY_CALL)
+                    .setPriority(Notification.PRIORITY_MAX)
+                    .setFullScreenIntent(fullScreenIntent, true)
+                    .setAutoCancel(true)
+                    .setOngoing(true);
         } else {
-            builder.setCategory(Notification.CATEGORY_SERVICE).setPriority(Notification.PRIORITY_MIN).setOngoing(true);
+            builder.setCategory(Notification.CATEGORY_SERVICE)
+                    .setPriority(Notification.PRIORITY_LOW)
+                    .setOngoing(true);
         }
         return builder.build();
     }
+
+    private void startInForeground() {
+        createNotificationChannel();
+        Notification notification = createVoipNotification(
+                "Рация TeleLoc работает в дежурном режиме", null, false);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIFICATION_ID, notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
+                            | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+        } else {
+            startForeground(NOTIFICATION_ID, notification);
+        }
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
         instance = this;
         m_isRunning = true;
-        Log.d(TAG, "@@@ [Java Service] onCreate() запущен в едином процессе приложения");
+        cppSenderExecutor = Executors.newSingleThreadExecutor();
+        startInForeground();
 
         try {
             Context deviceProtectedContext = this.createDeviceProtectedStorageContext();
             configPath = deviceProtectedContext.getFilesDir().getAbsolutePath() + "/teleloc.conf";
-            // Это даст путь: /data/user_de/0/org.qtproject.example.appTeleLoc/files/teleloc.conf
-            Log.w(TAG, "@@@ [Java Service] onCreate()" + configPath);
 
             bindServiceToWiFi();
             readConfig();
             createMyUser();
 
-            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(Context.POWER_SERVICE);
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
             if (pm != null) {
-                m_wakeLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "TeleLoc::WakeLock");
+                m_wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TeleLoc::WakeLock");
+                m_wakeLock.setReferenceCounted(false);
                 m_wakeLock.acquire();
             }
 
-            android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
             if (wm != null) {
                 m_multicastLock = wm.createMulticastLock("TeleLoc:MulticastLock");
+                m_multicastLock.setReferenceCounted(false);
                 m_multicastLock.acquire();
-                m_wifiLock = wm.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "TeleLoc:WifiLock");
+
+                int wifiMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                        ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                        : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                m_wifiLock = wm.createWifiLock(wifiMode, "TeleLoc:WifiLock");
+                m_wifiLock.setReferenceCounted(false);
                 m_wifiLock.acquire();
             }
-        } catch (Exception e) { Log.e(TAG, "Ошибка инициализации ресурсов: " + e.getMessage()); }
-
-    createNotificationChannel();
-    Notification notification = createVoipNotification("Рация TeleLoc работает в дежурном режиме", null, false);
-
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        startForeground(NOTIFICATION_ID, notification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL | android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-    } else {
-        startForeground(NOTIFICATION_ID, notification);
-    }
+        } catch (Exception e) {
+            Log.e(TAG, "Ошибка инициализации ресурсов: " + e.getMessage());
+        }
 
         startSendDiscovery();
         startUdpReceiver();
-        serverThread = new Thread(this::listenForCalls);
+        serverThread = new Thread(this::listenForCalls, "TeleLoc-TCP-Thread");
         serverThread.start();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        createNotificationChannel();
-        Notification notification = createVoipNotification("Рация TeleLoc работает в дежурном режиме", null, false);
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL | android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-        } else {
-            startForeground(NOTIFICATION_ID, notification);
-        }
+        startInForeground();
         return START_STICKY;
     }
 
+    @Override
+    public void onDestroy() {
+        m_isRunning = false;
+        try { if (serverSocket != null && !serverSocket.isClosed()) serverSocket.close(); } catch (Exception ignored) {}
+        try { if (udpSocket != null && !udpSocket.isClosed()) udpSocket.close(); } catch (Exception ignored) {}
+        if (serverThread != null) serverThread.interrupt();
+        if (discoveryThread != null) discoveryThread.interrupt();
+        if (udpThread != null) udpThread.interrupt();
+        if (cppSenderExecutor != null) cppSenderExecutor.shutdownNow();
+
+        if (wifiCallback != null) {
+            try {
+                ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    cm.unregisterNetworkCallback(wifiCallback);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) cm.bindProcessToNetwork(null);
+                }
+            } catch (Exception ignored) {}
+        }
+
+        try { if (m_wakeLock != null && m_wakeLock.isHeld()) m_wakeLock.release(); } catch (Exception ignored) {}
+        try { if (m_wifiLock != null && m_wifiLock.isHeld()) m_wifiLock.release(); } catch (Exception ignored) {}
+        try { if (m_multicastLock != null && m_multicastLock.isHeld()) m_multicastLock.release(); } catch (Exception ignored) {}
+        instance = null;
+        super.onDestroy();
+    }
     public void executeCommandFromCpp(int commandId, String param) {
-        Log.d(TAG, "@@@ [Java Service] Выполнение команды: id=" + commandId + " Парам=" + param);
+        Log.d(TAG, "@@@ [Java Service] Команда из C++: id=" + commandId + " Парам=" + param);
         switch (commandId) {
             case 0:
-                users.get(0).setName(param);
-                excludeUserDups(0);
+                synchronized (users) {
+                    if (!users.isEmpty()) {
+                        users.get(0).setName(param);
+                        excludeUserDups(0);
+                    }
+                }
                 break;
             case 1:
                 lastCall = null;
                 break;
             case 2:
-            Log.w(TAG , "@@@ Java: Cpp TERMINATING---------------------------------------------------");
-                //triggerFullScreenCall(param);
+                Log.w(TAG, "@@@ Java: Cpp TERMINATING");
                 break;
             default:
                 Log.w(TAG, "@@@ [Java Service] Неизвестный ID команды: " + commandId);
                 break;
         }
     }
+
     private void listenForCalls() {
+        while (m_isRunning) {
+            try {
+                serverSocket = new ServerSocket();
+                serverSocket.setReuseAddress(true);
+                serverSocket.bind(new InetSocketAddress(TCP_PORT));
+                Log.w(TAG, "@@@tcp ServerSocket запущен на порту " + TCP_PORT);
+
+                while (m_isRunning && !serverSocket.isClosed()) {
+                    try (Socket clientSocket = serverSocket.accept()) {
+                        clientSocket.setSoTimeout(3000);
+                        InputStream input = clientSocket.getInputStream();
+                        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                        byte[] buffer = new byte[4096];
+                        int bytesRead;
+
+                        while ((bytesRead = input.read(buffer)) != -1) {
+                            baos.write(buffer, 0, bytesRead);
+                            if (input.available() == 0) break;
+                        }
+
+                        byte[] finalData = baos.toByteArray();
+                        if (finalData.length > 0) {
+                            String message = new String(finalData, StandardCharsets.UTF_8);
+                            Log.w(TAG, "@@@tcp получено: " + message);
+                            handleTcpMessage(message);
+                        }
+                    } catch (Exception clientEx) {
+                        if (m_isRunning) {
+                            Log.w(TAG, "@@@tcp ошибка обработки клиента: " + clientEx.getMessage());
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                if (m_isRunning) {
+                    Log.e(TAG, "@@@tcp ServerSocket перезапуск после ошибки: " + e.getMessage());
+                    try { Thread.sleep(2000); } catch (InterruptedException ie) { break; }
+                }
+            } finally {
+                try {
+                    if (serverSocket != null && !serverSocket.isClosed()) serverSocket.close();
+                } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    private void handleTcpMessage(String message) {
         try {
-            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
-            android.net.Network wifiDirectNetwork = null;
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-                for (android.net.Network net : cm.getAllNetworks()) {
-                    android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(net);
-                    if (caps != null && caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) {
-                        wifiDirectNetwork = net;
+            JSONObject obj = new JSONObject(message);
+            String type = obj.optString("type");
+            if ("incoming_call".equals(type)) {
+                saveCall(obj);
+                triggerFullScreenCall(message);
+                sendToCpp(1, message);
+            } else if ("set_name".equals(type)) {
+                readConfig();
+                String newName = obj.optString("name");
+                synchronized (users) {
+                    if (!users.isEmpty()) users.get(0).setName(newName);
+                }
+                saveConfig();
+            } else if ("synchronize_config".equals(type)) {
+                readConfig();
+            }
+        } catch (JSONException jsonEx) {
+            Log.e(TAG, "@@@Ошибка парсинга TCP JSON: " + jsonEx.getMessage());
+        }
+    }
+
+private void startSendDiscovery() {
+    discoveryThread = new Thread(() -> {
+        while (m_isRunning) {
+            try {
+                cnt++;
+                String myName;
+                String[] currentIps = new String[3];
+                currentIps[0] = getLocalIpAddress(0);
+                currentIps[1] = getLocalIpAddress(1);
+                currentIps[2] = getLocalIpAddress(2);
+
+                synchronized (users) {
+                    if (users.isEmpty()) createMyUser();
+                    UserInfo me = users.get(0);
+                    myName = me.name;
+                    System.arraycopy(currentIps, 0, me.ip, 0, 3);
+                }
+
+                JSONObject jDiscovery = new JSONObject();
+                jDiscovery.put("type", "discovery");
+                jDiscovery.put("name", myName);
+                jDiscovery.put("fromservice", true);
+
+                JSONArray ipArr = new JSONArray();
+                ipArr.put(currentIps[0]);
+                ipArr.put(currentIps[1]);
+                ipArr.put(currentIps[2]);
+                jDiscovery.put("ip", ipArr);
+
+                byte[] bytes = jDiscovery.toString().getBytes(StandardCharsets.UTF_8);
+
+                List<String> targetIps = new ArrayList<>();
+                if (!currentIps[0].isEmpty()) {
+                    targetIps.add("255.255.255.255");
+                }
+                if (!currentIps[1].isEmpty()) {
+                    targetIps.add("192.168.43.255");
+                    targetIps.add("192.168.137.255");
+                }
+                if (!currentIps[2].isEmpty()) {
+                    if (!"192.168.49.1".equals(currentIps[2])) targetIps.add("192.168.49.1");
+                    if (!"192.168.49.128".equals(currentIps[2])) targetIps.add("192.168.49.128");
+                    if (!"192.168.49.129".equals(currentIps[2])) targetIps.add("192.168.49.129");
+                    if (!"192.168.49.130".equals(currentIps[2])) targetIps.add("192.168.49.130");
+                }
+
+                if (!targetIps.isEmpty()) {
+                    try (DatagramSocket socket = new DatagramSocket()) {
+                        socket.setBroadcast(true);
+                        for (String ip : targetIps) {
+                            try {
+                                DatagramPacket packet = new DatagramPacket(
+                                        bytes, bytes.length, InetAddress.getByName(ip), UDP_PORT);
+                                socket.send(packet);
+                            } catch (Exception ignored) {}
+                        }
+                    }
+                }
+
+                if (m_isRunning) {
+                    sendToCpp(0, usersToString());
+                }
+            } catch (Exception e) {
+                if (m_isRunning) {
+                    Log.w(TAG, "Ошибка Discovery пакета: " + e.getMessage());
+                }
+            } finally {
+                if (m_isRunning) {
+                    try {
+                        Thread.sleep(10000);
+                    } catch (InterruptedException ie) {
                         break;
                     }
                 }
             }
-
-            if (false && wifiDirectNetwork != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-                serverSocket = new ServerSocket();
-                serverSocket.bind(new java.net.InetSocketAddress("0.0.0.0", TCP_PORT));
-                Log.d(TAG, "@@@tcp Wi-Fi Direct detected");
-            } else {
-                //serverSocket = new ServerSocket(TCP_PORT, 50, java.net.InetAddress.getByName("0.0.0.0"));
-            }
-            serverSocket = new ServerSocket(TCP_PORT);
-
-            while (m_isRunning) {
-                Socket clientSocket = serverSocket.accept();
-                //clientSocket.setTcpNoDelay(true);
-                InputStream input = clientSocket.getInputStream();
-                java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
-                byte[] buffer = new byte[4096];
-                int bytesRead;
-
-                while ((bytesRead = input.read(buffer)) != -1) {
-                    baos.write(buffer, 0, bytesRead);
-                    if (input.available() == 0) break;
-                }
-
-                byte[] finalData = baos.toByteArray();
-                if (finalData.length > 0) {
-                    String message = new String(finalData, 0, finalData.length, "UTF-8");
-                    Log.w(TAG, "@@@tcp listenforcalls " + message);
-                    try {
-                        org.json.JSONObject obj = new org.json.JSONObject(message);
-                        String type = obj.optString("type");
-                        Log.w(TAG, "@@@tcp listenforcalls type=" + type);
-                        Log.d(TAG, "@@@tcp listenforcalls mic=" + configObj.optInt("mic_level", 77) + "speak=" +  configObj.optInt("speaker_level", 44));
-                        if ("incoming_call".equals(type)) {
-                            Log.w(TAG, "@@@tcp listenforcalls incoming_call" + message);
-                            saveCall(obj);
-                            triggerFullScreenCall(message);
-                            sendToCpp(1,message);
-                        }
-                        else if ("set_name".equals(type)){
-                            readConfig();
-                            String newName = obj.optString("name");
-//                            Log.w(TAG, "@@@tcp listenforcalls set_user" + newName + "developer=" + developer);
-                            users.get(0).setName(newName);
- //                           Log.w(TAG, "@@@tcp listenforcalls 1" );
- //                           configObj.put("developer", developer);
-                            Log.w(TAG, "@@@tcp listenforcalls before saveConfig developer=" +configObj.getBoolean("developer"));
-                            saveConfig();
-                            }
-                        else if ("synchronize_config".equals(type)){
-                            readConfig();
-                            Log.d(TAG, "@@@tcp Syncr after ReadConfig mic=" + configObj.optInt("mic_level") + "speak=" +  configObj.optInt("speaker_level"));
-                            }
-                    } catch (org.json.JSONException jsonEx) {
-                        Log.e(TAG, "@@@Ошибка парсинга TCP JSON: " + jsonEx.getMessage());
-                    }
-                }
-                clientSocket.close();
-            }
-        } catch (Exception e) {
-            Log.e(TAG, "Ошибка ServerSocket: " + e.getMessage());
         }
-    }
-
-    private void startSendDiscovery() {
-        new Thread(() -> {
-            while (true) {
-                try {
-                    cnt++;
-                    org.json.JSONObject jDiscovery = new org.json.JSONObject();
-                    jDiscovery.put("type", "discovery");
-                    jDiscovery.put("name", users.get(0).name);
-                    jDiscovery.put("fromservice", true);
-
-                    org.json.JSONArray ipArr = new org.json.JSONArray();
-                    ipArr.put(getLocalIpAddress(0));
-                    ipArr.put(getLocalIpAddress(1));
-                    ipArr.put(getLocalIpAddress(2));
-                    jDiscovery.put("ip", ipArr);
-
-                    String json = jDiscovery.toString();
-                //    Log.d(TAG, "@@@#sendDiscovery alive=" + m_isRunning +json);
-                    byte[] bytes = json.getBytes("UTF-8");
-                    java.net.DatagramSocket socket = new java.net.DatagramSocket();
-                    socket.setBroadcast(true);
-
-                    List<String> ips = new ArrayList<>();
-                    UserInfo u = users.get(0);
-                    if (u.ip[0] !="")
-                        ips.add("255.255.255.255");
-                    if (u.ip[1] !="") {
-                        ips.add("192.168.43.255");
-                        ips.add("192.168.137.255");
-                        }
-                    if (u.ip[2] !="") {
-                        if (u.ip[2] != "192.168.49.1")
-                            ips.add("192.168.49.1");
-                        if (u.ip[2] != "192.168.49.128")
-                            ips.add("192.168.49.128");
-                        if (u.ip[2] != "192.168.49.129")
-                            ips.add("192.168.49.129");
-                        if (u.ip[2] != "192.168.49.130")
-                            ips.add("192.168.49.130");
-                    }
-                    for (String ip : ips) {
-                        java.net.DatagramPacket packet = new java.net.DatagramPacket(bytes, bytes.length, java.net.InetAddress.getByName(ip), 28001);
-                        socket.send(packet);
-                    }
-                    socket.close();
-                    Thread.sleep(10000);
-
-                    if (m_isRunning) {
-                        sendToCpp(0, usersToString());
-                    }
-                } catch (Exception e) {
-                    Log.w(TAG, "Ошибка Discovery пакета.");
-                }
-            }
-        }).start();
-        if (false)
-        new Thread(() -> {
-            try {
-                m_serverSocket = new ServerSocket(28501);
-                while (m_isRunning) {
-                    Log.d(TAG, "@@@tcp m_serverSocket 2");
-                    Socket clientSocket = m_serverSocket.accept();
-                    BufferedReader in = new BufferedReader(new InputStreamReader(clientSocket.getInputStream(), "UTF-8"));
-                    String line = in.readLine();
-                    if (line != null) {
-                        try {
-                            org.json.JSONObject obj = new org.json.JSONObject(line);
-                            if ("incoming_call".equals(obj.optString("type"))) {
-                                triggerFullScreenCall(line);
-                            }
-                        } catch (Exception e) {
-                            Log.e(TAG, "@@@tcp Ошибка JSON на 28501");
-                        }
-                    }
-                    clientSocket.close();
-                }
-            } catch (Exception e) {
-                Log.e(TAG, "@@@tcp Ошибка TCP сервера 28500: " + e.getMessage());
-            }
-        }).start();
-    }
+    }, "TeleLoc-Discovery-Thread");
+    discoveryThread.start();
+}
 private void startUdpReceiver() {
-    new Thread(() -> {
-        try {
-            java.net.DatagramSocket socket = new java.net.DatagramSocket(28001);
-            socket.setReuseAddress(true);
+        udpThread = new Thread(() -> {
             byte[] buffer = new byte[4096];
             while (m_isRunning) {
-                java.net.DatagramPacket packet = new java.net.DatagramPacket(buffer, buffer.length);
-                socket.receive(packet);
-                String message = new String(packet.getData(), 0, packet.getLength(), "UTF-8").trim();
                 try {
-                    org.json.JSONObject obj = new org.json.JSONObject(message);
-                    String stype = obj.optString("type");
-                    String pName = obj.optString("name");
-                    int netType  = obj.optInt("netType");
-                    String pIp = obj.optString("ip");
-                    boolean android = obj.optInt("android") == 1;
-//                    Log.d(TAG, "@@@UDPReceive " + message);
-                    if ("discovery".equals(stype)) {
-                        if (pName != null && !pName.isEmpty() && pIp != null && !pIp.isEmpty()) {
-                            updatePeer(pName, pIp, android);
+                    udpSocket = new DatagramSocket(null);
+                    udpSocket.setReuseAddress(true);
+                    udpSocket.bind(new InetSocketAddress(UDP_PORT));
+                    Log.w(TAG, "@@@udp приемник запущен на порту " + UDP_PORT);
+
+                    while (m_isRunning && !udpSocket.isClosed()) {
+                        DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
+                        udpSocket.receive(packet);
+                        String message = new String(
+                                packet.getData(), 0, packet.getLength(), StandardCharsets.UTF_8).trim();
+                        try {
+                            JSONObject obj = new JSONObject(message);
+                            String stype = obj.optString("type");
+                            String pName = obj.optString("name");
+                            String pIp = obj.optString("ip");
+                            boolean android = obj.optInt("android") == 1 || obj.optBoolean("android", false);
+
+                            if ("discovery".equals(stype)) {
+                                if (!pName.isEmpty() && !pIp.isEmpty()) {
+                                    updatePeer(pName, pIp, android);
+                                }
+                            } else if ("incoming_call1".equals(stype)) {
+                                saveCall(obj);
+                                triggerFullScreenCall(message);
+                            }
+                        } catch (Exception parseEx) {
+                            Log.e(TAG, "Ошибка UDP JSON: " + parseEx.getMessage());
                         }
-                    } else if ("incoming_call1".equals(stype)) {
-                        saveCall(obj);
-                        triggerFullScreenCall(message);
                     }
                 } catch (Exception e) {
-                    Log.e(TAG, "Ошибка UDP JSON: " + e.getMessage());
+                    if (m_isRunning) {
+                        Log.e(TAG, "Перезапуск UDP приемника после ошибки: " + e.getMessage());
+                        try { Thread.sleep(2000); } catch (InterruptedException ie) { break; }
+                    }
+                } finally {
+                    try {
+                        if (udpSocket != null && !udpSocket.isClosed()) udpSocket.close();
+                    } catch (Exception ignored) {}
                 }
             }
-            socket.close();
-        } catch (Exception e) {
-            Log.e(TAG, "Ошибка UDP приемника: " + e.getMessage());
-        }
-    }).start();
-}
-
-public void triggerFullScreenCall(String callStr) {
-    Log.d(TAG, "@@@ [Java Service] Вызов triggerFullScreenCall(): " + callStr);
-    android.os.PowerManager pm = (android.os.PowerManager) getSystemService(Context.POWER_SERVICE);
-    if (pm != null) {
-        android.os.PowerManager.WakeLock wl = pm.newWakeLock(
-            android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK | android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP | android.os.PowerManager.ON_AFTER_RELEASE,
-            "TeleLoc:CallWakeLock"
-        );
-        wl.acquire(10000);
+        }, "TeleLoc-UDP-Thread");
+        udpThread.start();
     }
 
-    Intent callIntent = getPackageManager().getLaunchIntentForPackage(getPackageName());
-    if (callIntent == null) return;
-
-    callIntent.setAction("org.qtproject.example.appTeleLoc.WAKE_UP_ACTION");
-    callIntent.putExtra("callerName", callStr);
-    callIntent.putExtra("remoteIp", "0.0.0.0");
-    callIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-
-    try {
-        startActivity(callIntent);
-    } catch (Exception e) {
-        Log.w(TAG, "Background startActivity заблокирован ОС Android");
-    }
-
-    final NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-    if (manager != null) {
-        int pendingFlags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE : PendingIntent.FLAG_UPDATE_CURRENT;
-        PendingIntent fullScreenPendingIntent = PendingIntent.getActivity(this, 0, callIntent, pendingFlags);
-
-        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ? new Notification.Builder(this, CHANNEL_ID_VOIP) : new Notification.Builder(this);
-        builder.setSmallIcon(android.R.drawable.ic_menu_call)
-            .setContentTitle("Входящий вызов")
-            .setContentText("Вызывает: " + callStr)
-            .setAutoCancel(true)
-            .setOngoing(true);
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            builder.setCategory(Notification.CATEGORY_CALL).setPriority(Notification.PRIORITY_MAX).setVisibility(Notification.VISIBILITY_PUBLIC);
-        }
-        builder.setFullScreenIntent(fullScreenPendingIntent, true);
-        manager.notify(102, builder.build());
-
-        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
-            try { manager.cancel(102); } catch (Exception e) {}
-        }, 15000);
-    }
-}
-
-@Override
-public void onTaskRemoved(Intent rootIntent) {
-    Log.d(TAG, "@@@ [Java Service] shadow onTaskRemoved");
-    Intent restartServiceIntent = new Intent(getApplicationContext(), this.getClass());
-    restartServiceIntent.setPackage(getPackageName());
-    PendingIntent restartServicePendingIntent = PendingIntent.getService(
-        getApplicationContext(), 1, restartServiceIntent,
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_MUTABLE : PendingIntent.FLAG_ONE_SHOT
-    );
-    android.app.AlarmManager alarmManager = (android.app.AlarmManager) getApplicationContext().getSystemService(Context.ALARM_SERVICE);
-    if (alarmManager != null) {
-        alarmManager.set(android.app.AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 1000, restartServicePendingIntent);
-    }
-    super.onTaskRemoved(rootIntent);
-}
-private void updatePeer(String name, String sip, boolean android) {
-    try {
-        if (users.isEmpty()) readConfig();
-        String[] ip = new String[3];
-        org.json.JSONArray ipArr = new org.json.JSONArray(sip);
-        for (int i = 0; i < 3; i++) ip[i] = ipArr.getString(i);
-        if (users.isEmpty()) return;
-
-        if (name.equals(users.get(0).name)) {
-            UserInfo user0 = users.get(0);
-            for (int i = 0; i < 3; i++) user0.ip[i] = ip[i];
-            user0.lastPing = System.currentTimeMillis();
-            user0.android = true;
-            saveUsers();
-            return;
+    public void triggerFullScreenCall(String callStr) {
+        Log.d(TAG, "@@@ [Java Service] Вызов triggerFullScreenCall(): " + callStr);
+        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        if (pm != null) {
+            @SuppressWarnings("deprecation")
+            PowerManager.WakeLock wl = pm.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK
+                            | PowerManager.ACQUIRE_CAUSES_WAKEUP
+                            | PowerManager.ON_AFTER_RELEASE,
+                    "TeleLoc:CallWakeLock"
+            );
+            wl.acquire(10000);
         }
 
-        int ind = -1;;
-        for (int i =0; i<users.size(); i++){
-            UserInfo user = users.get(i);
-            if (user.name.equals(name)) {
-                ind = i;
-                for (int j = 0; j < 3; j++) user.ip[j] = ip[j];
-                user.lastPing = System.currentTimeMillis();
-            }
-        }
-        if (ind == -1) {
-            UserInfo u = new UserInfo();
-            u.name = name;
-            for (int i = 0; i < 3; i++) u.ip[i] = ip[i];
-            u.lastPing = System.currentTimeMillis();
-            users.add(u);
-            ind = users.size() - 1;
-        }
-    excludeUserDups(ind);
-        saveUsers();
-    } catch (Exception e) {
-        Log.e(TAG, "Ошибка updatePeer: " + e.getMessage());
-    }
-}
+        Intent callIntent = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        if (callIntent == null) return;
 
-private void bindServiceToWiFi() {
-    final ConnectivityManager connectivityManager = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
-    if (connectivityManager == null) return;
-    NetworkRequest request = new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build();
-    connectivityManager.requestNetwork(request, new ConnectivityManager.NetworkCallback() {
-        @Override
-        public void onAvailable(Network network) {
-            super.onAvailable(network);
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) connectivityManager.bindProcessToNetwork(network);
-                else ConnectivityManager.setProcessDefaultNetwork(network);
-            } catch (Exception e) { Log.e(TAG, "Ошибка Wi-Fi привязки: " + e.getMessage()); }
-        }
-        @Override
-        public void onLost(Network network) {
-            super.onLost(network);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) connectivityManager.bindProcessToNetwork(null);
-            else ConnectivityManager.setProcessDefaultNetwork(null);
-        }
-    });
-}
+        callIntent.setAction("org.qtproject.example.appTeleLoc.WAKE_UP_ACTION");
+        callIntent.putExtra("callerName", callStr);
+        callIntent.putExtra("remoteIp", "0.0.0.0");
+        callIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                | Intent.FLAG_ACTIVITY_SINGLE_TOP);
 
-private String getLocalIpAddress(int netType) {
-    try {
-        java.util.List<java.net.NetworkInterface> interfaces = java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces());
-        for (java.net.NetworkInterface intf : interfaces) {
-            Enumeration<java.net.InetAddress> addresses = intf.getInetAddresses();
-            while (addresses.hasMoreElements()) {
-                java.net.InetAddress addr = addresses.nextElement();
-                String sAddr = addr.getHostAddress().replace("::ffff:", "");
-                if (sAddr.startsWith("192.168.49.")) { if (netType == 2) return sAddr; }
-                else if (sAddr.startsWith("192.168.43.") || sAddr.startsWith("192.168.137.")) { if (netType == 1) return sAddr; }
-                else if (sAddr.startsWith("192.168.") && netType == 0) return sAddr;
-            }
-        }
-    } catch (Exception e) { e.printStackTrace(); }
-    return "";
-}
-
-private String usersToString() {
-    try {
-        org.json.JSONObject obj = new org.json.JSONObject();
-        obj.put("peers", usersToJson());
-        return obj.toString();
-    } catch (Exception e) { return ""; }
-}
-
-private void saveUsers() {
-    try {
-        configObj.put("peers", usersToJson());
-        saveConfig();
-    } catch (Exception e) {}
-}
-
-public void saveCall(org.json.JSONObject obj) {
-    try {
-        lastCall = obj;
-        lastCallTime = System.currentTimeMillis();
-        lastCall.put("time", lastCallTime);
-        configObj.put("lastCall", lastCall);
-        saveConfig();
-    } catch (Exception e) {}
-}
-
-private org.json.JSONArray usersToJson() {
-    try {
-        org.json.JSONArray peers = new org.json.JSONArray();
-        for (int i = 0; i < users.size(); i++) {
-            org.json.JSONObject peer = new org.json.JSONObject();
-            peer.put("name", users.get(i).name);
-            peer.put("lastPing", users.get(i).lastPing);
-            peer.put("android", users.get(i).android);
-            org.json.JSONArray ipArr = new org.json.JSONArray();
-            for (int j = 0; j < 3; j++) ipArr.put(users.get(i).ip[j]);
-            peer.put("ip", ipArr);
-            peers.put(peer);
-        }
-        return peers;
-    } catch (Exception e) { return new org.json.JSONArray(); }
-}
-
-private void createMyUser() {
-    if (users.size() != 0) return;
-    UserInfo u = new UserInfo();
-    u.name = "Malamu";
-    u.android = true;
-    for (int i = 0; i < 3; i++) u.ip[i] = getLocalIpAddress(i);
-    users.add(u);
-}
-void sendToCpp(int num, String message) {
-    new Thread(() -> {
         try {
-            org.json.JSONObject obj = new org.json.JSONObject();
-            org.json.JSONObject msgobj = new org.json.JSONObject(message);
-
-            switch (num) {
-                case 0:
-                    obj.put("type","peers");
-                    obj.put("data", message);
-                    obj.put("name", users.get(0).name);
-                    break;
-                case 1:
-                    obj = msgobj;
-
-                    break;
-                default: ;
-            }
-            String payload = obj.toString();
-            // Стучимся в локальный сокет C++ ядра Qt
-            java.net.Socket socket = new java.net.Socket("127.0.0.1", 28000);
-            java.io.OutputStream out = socket.getOutputStream();
-            //if (num == 1)
-            //Log.d(TAG, "@@@exc sendToCpp" + payload);
-            //Log.d(TAG, "@@@exc meessage" + msgobj);
-            // Пишем строку и обязательно добавляем символ перевода строки \n, чтобы in.readLine() в C++ сработал
-            out.write((payload + "\n").getBytes("UTF-8"));
-            out.flush();
-            socket.close();
+            startActivity(callIntent);
         } catch (Exception e) {
-            // Если C++ интерфейс закрыт или смахнут, сокет просто мирно упадет в catch без краша службы
+            Log.w(TAG, "Background startActivity заблокирован ОС Android (используем FullScreenIntent)");
         }
-    }).start();
-}
 
-@Override
-public IBinder onBind(Intent intent) { return null; }
+        NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager != null) {
+            int pendingFlags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                    ? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                    : PendingIntent.FLAG_UPDATE_CURRENT;
+            PendingIntent fullScreenPendingIntent = PendingIntent.getActivity(this, 0, callIntent, pendingFlags);
+
+            Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? new Notification.Builder(this, CHANNEL_ID_VOIP)
+                    : new Notification.Builder(this);
+
+            builder.setSmallIcon(android.R.drawable.ic_menu_call)
+                    .setContentTitle("Входящий вызов")
+                    .setContentText("Вызывает: " + callStr)
+                    .setAutoCancel(true)
+                    .setOngoing(true)
+                    .setCategory(Notification.CATEGORY_CALL)
+                    .setPriority(Notification.PRIORITY_MAX)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .setFullScreenIntent(fullScreenPendingIntent, true);
+
+            manager.notify(102, builder.build());
+
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                try { manager.cancel(102); } catch (Exception ignored) {}
+            }, 15000);
+        }
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        Log.d(TAG, "@@@ [Java Service] onTaskRemoved — планируем перезапуск ForegroundService");
+        Intent restartServiceIntent = new Intent(getApplicationContext(), this.getClass());
+        restartServiceIntent.setPackage(getPackageName());
+
+        int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                ? PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE
+                : PendingIntent.FLAG_ONE_SHOT;
+
+        PendingIntent restartServicePendingIntent = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? PendingIntent.getForegroundService(getApplicationContext(), 1, restartServiceIntent, flags)
+                : PendingIntent.getService(getApplicationContext(), 1, restartServiceIntent, flags);
+
+        AlarmManager alarmManager = (AlarmManager) getApplicationContext().getSystemService(Context.ALARM_SERVICE);
+        if (alarmManager != null) {
+            alarmManager.set(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 1000, restartServicePendingIntent);
+        }
+        super.onTaskRemoved(rootIntent);
+    }
+
+    private void updatePeer(String name, String sip, boolean android) {
+        try {
+            synchronized (users) {
+                if (users.isEmpty()) readConfig();
+                if (users.isEmpty()) createMyUser();
+
+                String[] ip = new String[3];
+                JSONArray ipArr = new JSONArray(sip);
+                for (int i = 0; i < 3; i++) ip[i] = ipArr.optString(i, "");
+
+                if (name.equals(users.get(0).name)) {
+                    UserInfo user0 = users.get(0);
+                    System.arraycopy(ip, 0, user0.ip, 0, 3);
+                    user0.lastPing = System.currentTimeMillis();
+                    user0.android = true;
+                    saveUsers();
+                    return;
+                }
+
+                int ind = -1;
+                for (int i = 0; i < users.size(); i++) {
+                    UserInfo user = users.get(i);
+                    if (user.name.equals(name)) {
+                        ind = i;
+                        System.arraycopy(ip, 0, user.ip, 0, 3);
+                        user.lastPing = System.currentTimeMillis();
+                        user.android = android;
+                        break;
+                    }
+                }
+                if (ind == -1) {
+                    UserInfo u = new UserInfo();
+                    u.name = name;
+                    System.arraycopy(ip, 0, u.ip, 0, 3);
+                    u.lastPing = System.currentTimeMillis();
+                    u.android = android;
+                    users.add(u);
+                    ind = users.size() - 1;
+                }
+                excludeUserDups(ind);
+            }
+            saveUsers();
+        } catch (Exception e) {
+            Log.e(TAG, "Ошибка updatePeer: " + e.getMessage());
+        }
+    }
+
+    private void bindServiceToWiFi() {
+        final ConnectivityManager connectivityManager =
+                (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (connectivityManager == null) return;
+
+        NetworkRequest request = new NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build();
+
+        wifiCallback = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(Network network) {
+                super.onAvailable(network);
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        connectivityManager.bindProcessToNetwork(network);
+                    }
+                } catch (Exception e) {
+                    Log.e(TAG, "Ошибка Wi-Fi привязки: " + e.getMessage());
+                }
+            }
+
+            @Override
+            public void onLost(Network network) {
+                super.onLost(network);
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        connectivityManager.bindProcessToNetwork(null);
+                    }
+                } catch (Exception ignored) {}
+            }
+        };
+        connectivityManager.requestNetwork(request, wifiCallback);
+    }
+
+    private String getLocalIpAddress(int netType) {
+        try {
+            List<NetworkInterface> interfaces = Collections.list(NetworkInterface.getNetworkInterfaces());
+            for (NetworkInterface intf : interfaces) {
+                Enumeration<InetAddress> addresses = intf.getInetAddresses();
+                while (addresses.hasMoreElements()) {
+                    InetAddress addr = addresses.nextElement();
+                    String sAddr = addr.getHostAddress();
+                    if (sAddr == null) continue;
+                    sAddr = sAddr.replace("::ffff:", "");
+                    if (sAddr.startsWith("192.168.49.")) {
+                        if (netType == 2) return sAddr;
+                    } else if (sAddr.startsWith("192.168.43.") || sAddr.startsWith("192.168.137.")) {
+                        if (netType == 1) return sAddr;
+                    } else if (sAddr.startsWith("192.168.") && netType == 0) {
+                        return sAddr;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "getLocalIpAddress error: " + e.getMessage());
+        }
+        return "";
+    }
+
+    private String usersToString() {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("peers", usersToJson());
+            return obj.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private void saveUsers() {
+        try {
+            configObj.put("peers", usersToJson());
+            saveConfig();
+        } catch (Exception ignored) {}
+    }
+
+    public void saveCall(JSONObject obj) {
+        try {
+            lastCall = obj;
+            lastCallTime = System.currentTimeMillis();
+            lastCall.put("time", lastCallTime);
+            configObj.put("lastCall", lastCall);
+            saveConfig();
+        } catch (Exception ignored) {}
+    }
+
+    private JSONArray usersToJson() {
+        JSONArray peers = new JSONArray();
+        try {
+            synchronized (users) {
+                for (UserInfo u : users) {
+                    JSONObject peer = new JSONObject();
+                    peer.put("name", u.name);
+                    peer.put("lastPing", u.lastPing);
+                    peer.put("android", u.android);
+                    JSONArray ipArr = new JSONArray();
+                    for (int j = 0; j < 3; j++) ipArr.put(u.ip[j]);
+                    peer.put("ip", ipArr);
+                    peers.put(peer);
+                }
+            }
+        } catch (Exception ignored) {}
+        return peers;
+    }
+
+    private void createMyUser() {
+        synchronized (users) {
+            if (!users.isEmpty()) return;
+            UserInfo u = new UserInfo();
+            u.name = "Malamu";
+            u.android = true;
+            for (int i = 0; i < 3; i++) u.ip[i] = getLocalIpAddress(i);
+            users.add(u);
+        }
+    }
+
+    void sendToCpp(int num, String message) {
+        if (cppSenderExecutor == null || cppSenderExecutor.isShutdown()) return;
+        cppSenderExecutor.execute(() -> {
+            try {
+                JSONObject obj = new JSONObject();
+                switch (num) {
+                    case 0:
+                        obj.put("type", "peers");
+                        obj.put("data", message);
+                        synchronized (users) {
+                            obj.put("name", users.isEmpty() ? "" : users.get(0).name);
+                        }
+                        break;
+                    case 1:
+                        obj = new JSONObject(message);
+                        break;
+                }
+                String payload = obj.toString() + "\n";
+
+                try (Socket socket = new Socket()) {
+                    socket.connect(new InetSocketAddress("127.0.0.1", 28000), 300);
+                    OutputStream out = socket.getOutputStream();
+                    out.write(payload.getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                }
+            } catch (Exception ignored) {}
+        });
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
 }

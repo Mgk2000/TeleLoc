@@ -28,6 +28,7 @@ Popup {
     property int callNetType: -1
     property bool isIncoming: true
     property string stime :""
+    property bool speakerphone : audioEngine.isSpeakerPhone()
 
     function setSpekVal(val) {
         speakerSpinBox.value = val
@@ -158,7 +159,7 @@ Popup {
                 }
                 GreenSpinBox {
                     id: micSpinBox
-                    from: 0; to: 100; value: callScreenPopup.micLevel
+                    from: 0; to: 560; value: callScreenPopup.micLevel
                     editable: true; stepSize: 5
 
                     onValueModified: {
@@ -190,7 +191,7 @@ Popup {
                 }
                 GreenSpinBox {
                     id: speakerSpinBox
-                    from: 0; to: 100;
+                    from: 0; to: 500;
                     value: callScreenPopup.speakerLevel // ИСПРАВЛЕНО: Убрана опечатка micLevel!
                     editable: true; stepSize: 5
 
@@ -223,11 +224,38 @@ Popup {
                 }
             }
         }
+        Button{
+            id: speakerbutton
+            anchors.top: iconContainer.bottom
+            anchors.topMargin: 40
+            x:20
+            width:50
+            height:50
+            checkable: true
+            checked: speakerphone
+
+            Text {
+                text: "📢"
+                font.pixelSize: 48
+                color: "#00ffff"
+                anchors.centerIn: parent
+
+            }
+
+            background: Rectangle {
+                color: speakerbutton.checked ? "#770000" : "transparent"
+                border.color: speakerbutton.checked ? "#ef5350" : "#444444"
+            }
+            onCheckedChanged: {
+                audioEngine.setSpeakerPhone(speakerbutton.checked)
+                console.log("@@@QML SpeakerPhone=", audioEngine.isSpeakerPhone(), speakerbutton.checked)
+            }
+        }
+
         // --- СРЕДНЯЯ ЧАСТЬ: Имя абонента и статус ---
         Column {
             id: infoColumn
             anchors.top: iconContainer.bottom
-            anchors.topMargin: 40
             anchors.horizontalCenter: parent.horizontalCenter
             spacing: 10
             width: parent.width * 0.8
@@ -369,7 +397,7 @@ Popup {
     RowLayout {
         id: developerFooter
         y: parent.height - 60
-        x:100
+        x:10
         visible: developer
         // Чекбокс изменения настроек удаленного абонента
         CheckBox {

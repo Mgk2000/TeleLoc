@@ -186,6 +186,8 @@ public:
     Q_INVOKABLE void setNoiseSuppress(bool sup);
     Q_INVOKABLE void setNotch(bool bn);
     Q_INVOKABLE void setPreventWhistle(bool bn);
+    Q_INVOKABLE bool isSpeakerPhone();
+    Q_INVOKABLE void setSpeakerPhone(bool b);
 signals:
     void micVolumeUpdated(int volume);
     void netVolumeUpdated(int volume);

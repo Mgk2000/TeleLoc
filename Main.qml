@@ -29,6 +29,8 @@ ApplicationWindow {
     property string callingColor: "#008800"
     property bool chatVisible: false
     property bool developer: netEngine.isDeveloper()
+    property string lastpingtime : "00:00:00"
+    property bool servicealive : false
 
     ListModel {
         id: chatLogModel
@@ -77,7 +79,14 @@ ApplicationWindow {
         function onInitMicLevel(ml) { customCallScreen.micLevel = ml }
         function onInitSpeakerLevel(sl) { customCallScreen.speakerLevel = sl }
         function onAutoAcceptCall() { customCallScreen.open() }
+        function onLastPing(stime) {
+            lastpingtime = stime
+        }
+        function onServiceAlive(b) {
+            servicealive = b
+        }
     }
+
 
     Connections {
         target: audioEngine
@@ -195,7 +204,8 @@ ApplicationWindow {
                             }
 
                             Text {
-                                text: isAlive ? "В сети (Доступен p2p)" : "Не в сети"
+                                //text: isAlive ? "В сети (Доступен p2p)" : "Не в сети"
+                                text: ipLocal + "  " + lastPing
                                 font.pixelSize: 13
                                 color: isAlive ? "#0fa958" : "#555555"
                                 Layout.fillWidth: true
@@ -264,6 +274,20 @@ ApplicationWindow {
                             savedName = netEngine.getSavedName()
                             settingsDialog.open()
                         }
+                    }
+                    TextField {
+                        id : lastping
+                        width : 100
+                        x: settingsButton.right
+                        text: lastpingtime
+                        color: "#00dd00"
+                        font.pixelSize: 22
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        background: Rectangle {
+                                color: servicealive ? "blue" : "red"
+                                radius: 22
+                            }
                     }
 
                 }
@@ -413,7 +437,7 @@ ApplicationWindow {
 
                         // Кнопка 1: Локальная сеть (Роутер) — Зеленая
                         CallNetButton {
-                            isTablet: peerPageRoot.isTablet
+                            isTablet: netEngine.devIsTablet()
                             enabled: peerPageRoot.peerIpLocal !== ""
                             text: "Локалка"
                             icon.source: "icon/Lan.svg"
@@ -434,7 +458,7 @@ ApplicationWindow {
 
                         // Кнопка 2: Хот-спот — Голубая
                         CallNetButton {
-                            isTablet: peerPageRoot.isTablet
+                            isTablet: netEngine.devIsTablet()
                             // enabled: peerPageRoot.peerIpSpot !== ""
                             text: "Хот-спот"
                             icon.source: "icon/Hotspot.svg"
@@ -455,7 +479,7 @@ ApplicationWindow {
 
                         // Кнопка 3: Wi-Fi Direct — Фиолетовая
                         CallNetButton {
-                            isTablet: peerPageRoot.isTablet
+                            isTablet: netEngine.devIsTablet()
                             // enabled: peerPageRoot.peerIpDirect !== ""
                             text: "Wi-Fi Direct"
                             icon.source: "icon/WifiDirect.svg"
@@ -476,7 +500,7 @@ ApplicationWindow {
 
                         // Кнопка 4: Bluetooth — Индиго / Темно-синяя
                         CallNetButton {
-                            isTablet: peerPageRoot.isTablet
+                            isTablet: netEngine.devIsTablet()
                             // enabled: peerPageRoot.peerBtAddress !== ""
                             text: "Bluetooth"
                             icon.source: "icon/Bluetooth.svg"

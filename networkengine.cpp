@@ -67,6 +67,15 @@ NetworkEngine::NetworkEngine(QObject *parent)
     QTimer *updateUsersTimer = new QTimer(this);
     connect(updateUsersTimer, &QTimer::timeout, this, &NetworkEngine::updateUsersList);
     updateUsersTimer->start(10000);
+    timer20.setInterval(20000);
+    connect(&timer20, &QTimer::timeout, this, [this] () {
+        QDateTime t = QDateTime::currentDateTime();
+        qint64 tt = t.toSecsSinceEpoch();
+        bool old = tt - lastPingTime > 15;
+        emit serviceAlive(!old);
+    });
+    timer20.start();
+    ping();
 }
 
 NetworkEngine::~NetworkEngine() {
@@ -161,14 +170,18 @@ void NetworkEngine::getConfig(bool readAll) {
 
 }
 
-void NetworkEngine::sendDataByTcp(const QString &name, QByteArray data, QString targetIp, int port)
+void NetworkEngine::sendDataByTcp(QByteArray data, const QString &targetIp, int port,
+                                  bool closeAudio)
 {
     QTcpSocket *socket = new QTcpSocket();
     bindSocketToWiFi(socket, callInfo.netType);
 
     QObject::connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
+    QObject::connect(socket, &QTcpSocket::errorOccurred, [&](QAbstractSocket::SocketError) {
+        qWarning() << "Ошибка сокета:" << socket->errorString();
+    });
     socket->connectToHost(targetIp, port);
-    qWarning() << "@@@call SendDataTCP to" << name <<targetIp << port;
+    qWarning() << "@@@call SendDataTCP to" << targetIp << "port=" << port << "state=" << socket-> state();
     qDebug() << "@@@call SendDataTCP" <<QString(data);
 
     if (socket->waitForConnected(3000)) {
@@ -179,7 +192,13 @@ void NetworkEngine::sendDataByTcp(const QString &name, QByteArray data, QString 
         socket->flush();
         socket->disconnectFromHost();
     } else {
-        qDebug() << "@@@call Ошибка вызова по TCP:" << socket->errorString();
+        qCritical() << "@@@call Ошибка вызова по TCP:" << socket->errorString();
+        qCritical() << "@@@call  state="<< socket->state() << "err=" << socket->error();
+        if (true || closeAudio)
+        {
+            stopAudioCall(false);
+            playBusy();
+        }
         socket->deleteLater();
     }
 }
@@ -210,34 +229,33 @@ void NetworkEngine::setRemoteSpeakerLevel(int level)
 void NetworkEngine::synchronizeConfig()
 {
     QString s ("{\"type\":\"synchronize_config\"}");
-    sendDataByTcp("", s.toLocal8Bit(),"127.0.0.1", 28501 ) ;
+    sendDataByTcp( s.toLocal8Bit(),"127.0.0.1", 28501 ) ;
 
 }
 
-void NetworkEngine::sendCallByTcp(const QString &name, int netType) {
+void NetworkEngine::checkConnection()
+{
+    QJsonObject obj;
+    obj["type"] = "check_connection";
+    QByteArray data= QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    sendDataByTcp(data, callInfo.ip, 28000, true);
+}
+
+void NetworkEngine::sendCallByTcp(const QString &targetIp, int netType) {
     if (m_users.isEmpty()) return;
     QByteArray data = getCallData(netType);
-    qDebug() << "@@@@@@@@@@@@@NetworkEngine::sendCall to" << name;
-
-    if (m_users.isEmpty()) return;
-    QString targetIp;
-    for (int i =1; i<m_users.count(); i++)
-        if (m_users[i].name == name)
-        {
-            targetIp = m_users[i].ip[netType];
-            break;
-        }
-    qDebug() << "@@@call Calling" << name << targetIp;
+    qDebug() << "@@@@@@@@@@@@@NetworkEngine::sendCall to" << targetIp;
     int port;
     switch (netType)
     {
     case 2: port = 45454; break;
     default: port = 28501;
     }
-    sendDataByTcp(name, data, targetIp, port);
+    sendDataByTcp(data, targetIp, port);
 }
 QString NetworkEngine::getIpByName(const QString &name, int netType)
 {
+    qDebug() << "@@@ getIpByName" << name << netType;
     for (int i =0; i< m_users.count(); i++)
         if (m_users[i].name == name)
             return m_users[i].ip[netType];
@@ -312,13 +330,18 @@ void NetworkEngine::parseIncomingSyncData(const QByteArray &data, const QString 
     if (type != "discovery"){
     qWarning() << "@@@exc parse type=" << type << "name=" << name;
         qWarning() << obj;
+    if (type.isEmpty())
+        {
+            qCritical() << "@@@error parse" << QString(data) << "ip=" << senderIpStr;
+            return;
+        }
     }
     if (type == "incoming_call") {
         qDebug() << "@@@exc incomingCall state=" << callInfo.state << QString(data);
         if (callInfo.busy())
         {
             if (name != callInfo.name)
-                rejectBusy(senderIpStr);
+                rejectBusy(obj["ip"].toString());
             return;
         }
         callInfo.netType = obj["net_type"].toInt();
@@ -405,6 +428,10 @@ void NetworkEngine::parseIncomingSyncData(const QByteArray &data, const QString 
         qDebug() << "@@@exc mic_level from remote" << level;
         audioEngine->setSpeakerLevel(level, true, true);
     }
+    else if (type == "stop_service")
+    {
+        stopService();
+    }
     else if (type[0] == '{')
     {
         QJsonDocument doc = QJsonDocument::fromJson(type.toUtf8());
@@ -434,21 +461,10 @@ void NetworkEngine::startAudioCall(const QString &name, int netType) {
     audioEngine->initConfigLevels();
     qDebug() << "@@@ СЕТЬ C++: Вызов startAudioCall() для:" << name <<"netType=" << netType;
     setCallingState(CallInfo::outCalling);
-    if (name != "Анфиса")
-    {
-        sendCallByTcp(name, netType);
-        //return;
-    }
-
-    QString targetIp = "";
-    //qDebug() << "startAudioCall()" << "@@@ СЕТЬ C++: Вызов () 1 для:" << targetPeerName;
-
-    for (int i =1; i< m_users.count(); i++) {
-        if (m_users[i].name == name) {
-            targetIp = m_users[i].ip[netType];
-            break;
-        }
-    }
+    QString targetIp = getIpByName(name, netType);
+    sendCallByTcp(targetIp, netType);
+    if (callInfo.state == CallInfo::idle)
+        return;
     QString s = QString("@@@ StartAudioCall %1 net=%2 %3").arg(name).arg(netType).arg(targetIp);
     qDebug() << s;
     debugMsg(s);
@@ -462,17 +478,6 @@ void NetworkEngine::startAudioCall(const QString &name, int netType) {
 //    m_activeCallNetType = netType;
     callInfo.ip = targetIp;
     callInfo.name = name;
-/*    QJsonObject obj;
-    obj["type"] = "incoming_call";
-    obj["name"] = getSavedName();
-    obj["net_type"] = QString::number(netType);
-    obj["callerIp"] = m_users[0].ip[netType];
-    QByteArray data = QJsonDocument(obj).toJson(QJsonDocument::Compact) + "\n";
-    qDebug() << "@@@ СЕТЬ C++: Вызов startAudioCall() 3 для:" << name;
-    obj["mic_level"] = audioEngine->getMicLevel();
-    obj["speaker_level"] = audioEngine->getSpeakerLevel();
-    tcpSocket->abort();*/
-   // bool connected = false;
     playRingBack();
 }
 void NetworkEngine::acceptAudioCall(const QString &targetPeerName, int netType) {
@@ -495,7 +500,7 @@ void NetworkEngine::acceptAudioCall(const QString &targetPeerName, int netType) 
         callInfo.ip.remove("::ffff:");
     }
 
-    sendDataByTcp(targetPeerName, data, callInfo.ip, 28000);
+    sendDataByTcp(data, callInfo.ip, 28000);
 
     qDebug() << "@@@incomingCall accept ip=" << callInfo.ip;
     bool android = m_users[0].android && isUserAndroid(targetPeerName);
@@ -535,7 +540,7 @@ void NetworkEngine::sendTCP(const QJsonObject &obj)
     }
 
 }
-void NetworkEngine::stopAudioCall() {
+void NetworkEngine::stopAudioCall(bool send) {
     if (m_users.isEmpty()) return;
     audioEngine->stopWriteToFile();
     UserInfo me = m_users.at(0);
@@ -551,7 +556,8 @@ void NetworkEngine::stopAudioCall() {
     qDebug() << "@@@stop Call ip=" << targetIp << "state=" << callInfo.state << "mic=" << m_micLevel;
     if (callInfo.state == CallInfo::idle)
         return;
-    sendDataByTcp(callInfo.name, data, targetIp, 28000);
+    if (send)
+        sendDataByTcp(data, targetIp, 28000);
 /*    if (!targetIp.isEmpty() && tcpSocket) {
         tcpSocket->abort();
         qDebug() << "@@@tcp connect to 28000 3";
@@ -676,25 +682,23 @@ void NetworkEngine::rejectBusy(const QString &ip)
     busyObj["type"] = "line_busy";
     busyObj["name"] = m_users.at(0).name;
     QByteArray busyData = QJsonDocument(busyObj).toJson(QJsonDocument::Compact);
-    /*if (tcpClientSocket && tcpClientSocket->state() == QAbstractSocket::ConnectedState) {
-        tcpClientSocket->write(busyData);
-    } else if (tcpSocket && tcpSocket->state() == QAbstractSocket::ConnectedState) {
-        tcpSocket->write(busyData);
-    }*/
-    qDebug() << "@@@tcp connect to 28000 4";
-    QTcpSocket * busySocket = new QTcpSocket;
-    busySocket->deleteLater();
-    busySocket->connectToHost(ip, PORT);
-    if (busySocket->waitForConnected(500)) {
-        busySocket->write(busyData);
-        busySocket->waitForBytesWritten(500);
-    }
+    qDebug() << "@@@tcp rejectBusy";
+    sendDataByTcp(QJsonDocument(busyObj).toJson(QJsonDocument::Compact), ip, 28000);
 }
 
 void NetworkEngine::setCallingState(CallInfo::State st)
 {
     callInfo.setState(st);
     emit setCallState(st);
+}
+
+void NetworkEngine::ping()
+{
+    QDateTime t = QDateTime::currentDateTime();
+    lastPingTime = t.toSecsSinceEpoch();
+    QString s = t.toString("hh:mm:ss");
+    emit lastPing(s);
+    emit serviceAlive(true);
 }
 #ifndef Q_OS_ANDROID
 void NetworkEngine::processDiscovery(const QString &name, const QJsonObject & obj)
@@ -1007,6 +1011,33 @@ void NetworkEngine::setDeveloper(bool d)
     developer = d;
     //saveSettings();
 }
+
+bool NetworkEngine::stopRemoteService()
+{
+    QJsonObject obj;
+    obj["type"] = "stop_sertvuce";
+    sendTCP(obj);
+}
+
+bool NetworkEngine::stopService()
+{
+    // Работает как из Activity, так и из самого Service
+    QJniObject context = QNativeInterface::QAndroidApplication::context();
+    if (context.isValid()) {
+        QJniObject classNameStr = QJniObject::fromString("org.qtproject.example.appTeleLoc.TeleLocService");
+        QJniObject serviceClass = QJniObject::callStaticObjectMethod(
+            "java/lang/Class", "forName", "(Ljava/lang/String;)Ljava/lang/Class;", classNameStr.object());
+
+        QJniObject intent("android/content/Intent", "(Landroid/content/Context;Ljava/lang/Class;)V",
+                          context.object(), serviceClass.object());
+
+        context.callMethod<jboolean>("stopService", "(Landroid/content/Intent;)Z", intent.object());
+        context.callObjectMethod("startForegroundService",
+                                 "(Landroid/content/Intent;)Landroid/content/ComponentName;",
+                                 intent.object());
+    }
+
+}
 void NetworkEngine::debugMsg(const QString &s)
 {
     emit messageReceived("Dbg" , s);
@@ -1034,6 +1065,7 @@ void NetworkEngine::updateUsersList()
     //qDebug()<< "@@@updateUsersList";
     //usersModel->updateAllUsers(m_users);
     usersModel->setUsers(m_users);
+    ping();
 }
 
 void NetworkEngine::deleteLastCall()
@@ -1113,7 +1145,7 @@ void NetworkEngine::sendCommandToTeleLocService(int commandId, const QJsonObject
     case 0: {
         QJsonDocument doc(obj);
         QByteArray data = doc.toJson(QJsonDocument::Compact);
-        sendDataByTcp("", data,"127.0.0.1", 28501 ) ;
+        sendDataByTcp(data,"127.0.0.1", 28501 ) ;
         break;}
     default:;
     }
@@ -1277,4 +1309,42 @@ void debugConfig()
 {
     QByteArray data = QJsonDocument(jsonConfig).toJson(QJsonDocument::Indented) + "\n";
     qDebug().noquote() << "@@@conf" << QString(data);
+}
+
+void openAppSystemSettings()
+{
+#ifdef Q_OS_ANDROID
+    QJniObject context = QNativeInterface::QAndroidApplication::context();
+    if (!context.isValid())
+        return;
+
+    // 1. Получаем имя пакета ("org.qtproject.example.appTeleLoc")
+    QJniObject packageName = context.callObjectMethod(
+        "getPackageName", "()Ljava/lang/String;");
+
+    // 2. Формируем URI "package:org.qtproject.example.appTeleLoc"
+    QJniObject uri = QJniObject::callStaticObjectMethod(
+        "android/net/Uri", "fromParts",
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Landroid/net/Uri;",
+        QJniObject::fromString("package").object(),
+        packageName.object(),
+        nullptr);
+
+    // 3. Открываем экран системных настроек приложения (App Info)
+    QJniObject actionStr = QJniObject::getStaticObjectField(
+        "android/provider/Settings",
+        "ACTION_APPLICATION_DETAILS_SETTINGS",
+        "Ljava/lang/String;");
+
+    QJniObject intent("android/content/Intent",
+                      "(Ljava/lang/String;Landroid/net/Uri;)V",
+                      actionStr.object(),
+                      uri.object());
+
+    jint flagNewTask = QJniObject::getStaticField<jint>(
+        "android/content/Intent", "FLAG_ACTIVITY_NEW_TASK");
+    intent.callObjectMethod("addFlags", "(I)Landroid/content/Intent;", flagNewTask);
+
+    context.callMethod<void>("startActivity", "(Landroid/content/Intent;)V", intent.object());
+#endif
 }

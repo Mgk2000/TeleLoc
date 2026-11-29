@@ -64,7 +64,7 @@ public:
     Q_INVOKABLE bool isNetTypeAvailable(int netType);
     Q_INVOKABLE void startAudioCall(const QString &targetPeerName, int netType);
     Q_INVOKABLE void acceptAudioCall(const QString &targetPeerName, int netType);
-    Q_INVOKABLE void stopAudioCall();
+    Q_INVOKABLE void stopAudioCall(bool seend = true);
     Q_INVOKABLE void sendMessage(const QString &targetPeer, const QString &text);
     Q_INVOKABLE QString getSavedName();
     Q_INVOKABLE void saveName(const QString &name, bool _developer);
@@ -73,6 +73,7 @@ public:
     Q_INVOKABLE void setDeveloper (bool d);
     Q_INVOKABLE bool getDeveloper () {return developer;}
     Q_INVOKABLE void setRemoteControl (bool b) {remoteControl = b;}
+    Q_INVOKABLE bool stopRemoteService ();
     void handleVoipWakeup(const QString &callerName);
     void parseIncomingSyncData(const QByteArray &data, const QString &senderIpStr);
     //QList<UserInfo> loadPeersFromConfig();
@@ -87,7 +88,7 @@ public:
                  callInfo.state == CallInfo::outCalling;}
     Q_INVOKABLE bool isCallSpeaking () const {return callInfo.state == CallInfo::speaking;}
     Q_INVOKABLE bool isDeveloper() {return developer;}
-
+    Q_INVOKABLE bool devIsTablet() {return isTablet;}
     CallInfo callInfo;
     AudioEngine *audioEngine;
     UsersModel* usersModel;
@@ -103,10 +104,11 @@ public:
     bool isUserAndroid(const QString &name) const;
     void autoAcceptCall();
     void closeCallDialog();
-    void sendDataByTcp(const QString &name, QByteArray data, QString targetIp, int port);
+    void sendDataByTcp( QByteArray data, const QString &targetIp, int port, bool closeAudio = false);
     void setRemoteMicLevel (int level);
     void setRemoteSpeakerLevel(int level);
     void synchronizeConfig();
+    void checkConnection();
 signals:
     void peerListChanged();
     void messageReceived(const QString &fromIp, const QString &message);
@@ -120,6 +122,9 @@ signals:
     void setActiveNetType(int _netType);
     void setCallState(int st);
 //    void autoAcceptCall();
+    void lastPing(const QString&);
+    void serviceAlive(bool);
+
 private slots:
     void onNewConnection();
     void onReadyTcpRead();
@@ -149,8 +154,10 @@ private:
     bool pendingCall = false;
     void reject(const QString & ip);
     void rejectBusy(const QString & ip);
-    qint64 lastReadConfigTime = 0;
+    qint64 lastReadConfigTime = 0, lastPingTime = 0;
     void setCallingState(CallInfo::State);
+    void ping();
+    QTimer timer20;
 
 #ifdef Q_OS_ANDROID
     QLocalServer* m_unixServer = 0;
@@ -177,12 +184,13 @@ private:
     }
     QString getIpByName(const QString & mame, int netType);
 
-    void sendCallByTcp(const QString &name, int netType);
+    void sendCallByTcp(const QString &ip, int netType);
     void setNetType(int _netType);
     void updateUsersList();
     void deleteLastCall();
     bool bindSocketToWiFi1(QTcpSocket *socket, int netType);
     bool bindSocketToWiFi(QTcpSocket *socket, int netType);
+    bool stopService();
 };
 
 class UsersModel : public QAbstractListModel
@@ -194,7 +202,8 @@ public:
         IpLocalRole,
         IpSpotRole,
         IpDirectRole,
-        IsAliveRole
+        IsAliveRole,
+        LastPingRole
     };
 
     explicit UsersModel(QObject *parent) : QAbstractListModel(parent)
@@ -210,7 +219,11 @@ public:
         m_users = users.mid(1, 1000);
         endResetModel();
     }
-
+    QString lastPingTime(qint64 t) const {
+        QDateTime dt;
+        dt.setMSecsSinceEpoch(t);
+        return dt.toString("hh:mm:ss dd.MM");
+    }
     // Обязательные методы для переопределения
     int rowCount(const QModelIndex &parent = QModelIndex()) const override {
         if (parent.isValid()) return 0;
@@ -228,6 +241,7 @@ public:
         case IpSpotRole:   return user.ip[1];
         case IpDirectRole: return user.ip[2];
         case IsAliveRole:  return user.isAlive();
+        case LastPingRole: return lastPingTime(user.lastPing);
         default:           return QVariant();
         }
     }
@@ -251,6 +265,7 @@ protected:
         roles[IpSpotRole]   = "ipSpot";
         roles[IpDirectRole] = "ipDirect";
         roles[IsAliveRole]  = "isAlive";
+        roles[LastPingRole]  = "lastPing";
         return roles;
     }
 

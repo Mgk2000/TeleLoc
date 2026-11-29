@@ -24,6 +24,8 @@ bool noiseSuppressFlag = true; // По умолчанию включено дл�
 bool m_Notch = true;           // Флаг включения/выключения Notch-фильтра
 bool m_preventWhistle = true;
 qint64 m_sampleCounter = 0;
+qint64 m_sumSample = 0;
+int m_midSample = 0;
 int m_whistleLimit =250000000;
 int m_maxNoWhistleLevel;
 bool m_whistle;
@@ -185,6 +187,8 @@ void AudioEngine::setPreventWhistle(bool bn)
 {
     m_preventWhistle = bn;
 }
+
+bool AudioEngine::isSpeakerPhone() {return useSpeakerPhone;}
 bool Notch() {return m_Notch;}
 void AudioEngine::readLevels() {
     // Ваша существующая логика чтения уровней
@@ -208,7 +212,7 @@ void AudioEngine::saveConfigLevels(int mic, int speek)
 void AudioEngine::initConfigLevels()
 {
     qWarning() << "@@@sound initConfigLevels()-----------------------------------------------------------------------";
-    debugConfig();
+    //debugConfig();
     int mic = 80;
     if (jsonConfig.contains("mic_level"))
         mic=jsonConfig["mic_level"].toInt(65);
@@ -230,9 +234,10 @@ int AudioEngine::currSpeakerLevel()
 
 void AudioEngine::onSpeakerTick()
 {
+    m_midSample = m_sumSample / 16000.0 / 327.67 * 50;
     m_whistle = m_sampleCounter > m_whistleLimit;
     if (m_whistle) {
-        qCritical() << "@@@sound audio data=" << m_worker->speakerDataCount << m_sampleCounter << (int)(m_autoVolumeAttenuator *100);
+        qCritical() << "@@@sound audio data=" << m_worker->speakerDataCount << m_sampleCounter << m_sumSample <<  m_midSample << (int)(m_autoVolumeAttenuator *100);
         /*if (m_speakerLevel>=30 && (m_whistleTicks == 0 || m_whistleTicks >= 5))
             m_maxNoWhistleLevel -= 5;
             m_speakerLevel -=20;
@@ -241,7 +246,7 @@ void AudioEngine::onSpeakerTick()
             else m_whistleTicks++;*/
         }
     else {
-        qDebug() << "@@@sound audio data=" << m_worker->speakerDataCount << m_sampleCounter  << (int)(m_autoVolumeAttenuator *100) << maxSpeakVolume << maxMusicVolume;
+        qDebug() << "@@@sound audio data=" << m_worker->speakerDataCount << m_sampleCounter << m_sumSample  <<  m_midSample << (int)(m_autoVolumeAttenuator *100) << maxSpeakVolume << maxMusicVolume;
         /*if (m_speakerLevel < m_maxNoWhistleLevel) {
                 m_speakerLevel += 5;
                 setSpeakerLevel(m_speakerLevel, true, true);
@@ -252,12 +257,18 @@ void AudioEngine::onSpeakerTick()
             noSoundCounter = 0;
         else  {
             noSoundCounter ++;
-            if (noSoundCounter >=3)
-               this->stop();
+            if (noSoundCounter >=30)
+            {
+                qWarning() << "@@@sound No audio data Recheck connection" ;
+               noSoundCounter = 0;
+                netEngine->checkConnection();
+            }
         }
+
     }
     m_worker->speakerDataCount = 0;
     m_sampleCounter = 0;
+    m_sumSample = 0;
     emit showAttenuator(m_autoVolumeAttenuator * 100);
     speakSecs ++;
     int hh = speakSecs / 3600;
@@ -480,6 +491,7 @@ void AudioWorker::onReadyReadUdp()
         }
 
         int samplesCount = pcmChunk.size() / sizeof(short);
+        m_sampleCounter += samplesCount;
         short *pcmPtr = reinterpret_cast<short*>(pcmChunk.data());
 
         // Замер пиковой громкости для шкалы интерфейса и накопление энергии сигнала
@@ -488,9 +500,7 @@ void AudioWorker::onReadyReadUdp()
             int sample = pcmPtr[i];
             if (sample < 0) sample = -sample;
             if (sample > maxAmp) maxAmp = sample;
-            if (sample)
-                m_sampleCounter++;
-
+            m_sumSample += sample;
             if (m_preventWhistle) {
                 m_yearlySampleSum += sample;
             }
@@ -858,12 +868,6 @@ void AudioWorker::stopAudio()
 // ============================================================================
 // ВЫСОКОПРИОРИТЕТНЫЕ КОЛЛБЭКИ GOOGLE OBOE (РАБОТАЮТ В ПОТОКЕ ANDROID AUDIO)
 // ============================================================================
-#include <algorithm>
-
-#include <algorithm>
-
-#include <algorithm>
-
 #include <algorithm>
 #include <cmath>
 
@@ -1262,11 +1266,11 @@ void setAndroidSystemMicMute(bool mute) {
     }
 #endif
 }
-#include <QCoreApplication>
+/*#include <QCoreApplication>
 #include <QJniObject>
 #include <QJniEnvironment>
 #include <QDebug>
-#include <algorithm>
+#include <algorithm>*/
 void initAudioManager()
 {
 #ifdef Q_OS_ANDROID
@@ -1446,7 +1450,7 @@ static QJniObject s_androidMediaPlayer;
 void playAndroidResSound(const QString &fileName, bool loop, bool isEarpiece)
 {
 #ifdef Q_OS_ANDROID
-    qWarning() << "@@@sound====================================================================================";
+    qWarning() << "@@@sound====================================================================================" << fileName;
     if (s_androidMediaPlayer.isValid()) {
         s_androidMediaPlayer.callMethod<void>("stop", "()V");
         s_androidMediaPlayer.callMethod<void>("release", "()V");
@@ -1594,6 +1598,7 @@ void playBusy()
 {
     setSpeakerVolumePercentage(true, 80, false); // Режим связи, ушной динамик
     playAndroidResSound("busy.ogg", false, true); // Однократно (loop = false)
+    QTimer::singleShot(5000, netEngine, []() {playStop();});
 
 }
 
@@ -1788,12 +1793,19 @@ int savedPercentage;
 bool savedSpeakerPhone;
 
 void saveAudio(){
-    //savedAudio  = saveAudioState();
-    getSpeakerVolumePercentage(&savedInCall, &savedPercentage, &savedSpeakerPhone);
+    savedAudio  = saveAudioState();
+    //getSpeakerVolumePercentage(&savedInCall, &savedPercentage, &savedSpeakerPhone);
 
 }
 void restoreAudio(){
-    //restoreAudioState(savedAudio);
-    setSpeakerVolumePercentage(savedInCall, savedPercentage, savedSpeakerPhone);
+    restoreAudioState(savedAudio);
+    //setSpeakerVolumePercentage(savedInCall, savedPercentage, savedSpeakerPhone);
 
+}
+Q_INVOKABLE void AudioEngine::setSpeakerPhone(bool b) {
+ //   useSpeakerPhone = b;
+ //   setSpeakerVolumePercentage(true, m_speakerLevel, useSpeakerPhone);
+    int level =  b ? 400: 80;
+ setSpeakerLevel(level, true, true);
+    //emit initSpeakerLevel(level);
 }

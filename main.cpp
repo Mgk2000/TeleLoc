@@ -83,6 +83,66 @@ void myMessageHandler(QtMsgType type, const QMessageLogContext &context, const Q
     default:;
     }
 }
+#include <QJniObject>
+#include <QCoreApplication>
+#include <QDebug>
+
+void requestIgnoreBatteryOptimizations()
+{
+    QJniObject context = QNativeInterface::QAndroidApplication::context();
+    if (!context.isValid())
+        return;
+
+    // 1. Получаем имя пакета ("org.qtproject.example.appTeleLoc")
+    QJniObject packageName = context.callObjectMethod(
+        "getPackageName", "()Ljava/lang/String;");
+
+    // 2. Проверяем через PowerManager, уже в белом списке или нет
+    QJniObject powerServiceStr = QJniObject::getStaticObjectField(
+        "android/content/Context", "POWER_SERVICE", "Ljava/lang/String;");
+
+    QJniObject powerManager = context.callObjectMethod(
+        "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;",
+        powerServiceStr.object());
+
+    if (powerManager.isValid()) {
+        jboolean isIgnoring = powerManager.callMethod<jboolean>(
+            "isIgnoringBatteryOptimizations",
+            "(Ljava/lang/String;)Z",
+            packageName.object());
+
+        if (isIgnoring) {
+            qDebug() << "Оптимизация батареи уже отключена для TeleLoc";
+            return;
+        }
+    }
+
+    // 3. Формируем URI "package:org.qtproject.example.appTeleLoc"
+    QJniObject uriStr = QJniObject::fromString("package:" + packageName.toString());
+    QJniObject uri = QJniObject::callStaticObjectMethod(
+        "android/net/Uri", "parse",
+        "(Ljava/lang/String;)Landroid/net/Uri;",
+        uriStr.object());
+
+    // 4. Открываем системный диалог подтверждения
+    QJniObject actionStr = QJniObject::getStaticObjectField(
+        "android/provider/Settings",
+        "ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+        "Ljava/lang/String;");
+
+    QJniObject intent("android/content/Intent",
+                      "(Ljava/lang/String;Landroid/net/Uri;)V",
+                      actionStr.object(),
+                      uri.object());
+
+    // Добавляем FLAG_ACTIVITY_NEW_TASK на случай, если context — не Activity
+    jint flagNewTask = QJniObject::getStaticField<jint>(
+        "android/content/Intent", "FLAG_ACTIVITY_NEW_TASK");
+    intent.callObjectMethod("addFlags", "(I)Landroid/content/Intent;", flagNewTask);
+
+    context.callMethod<void>("startActivity", "(Landroid/content/Intent;)V", intent.object());
+}
+
 int main(int argc, char *argv[])
 {
     qDebug() << "@@@ main.cpp TeleLoc Started";
@@ -238,6 +298,9 @@ int main(int argc, char *argv[])
             netEngine.handleVoipWakeup(incomingCallerName);
         });
     }
+    QTimer::singleShot(2000, &netEngine, []() {
+    requestIgnoreBatteryOptimizations();
+    });
 #endif
 
     engine.rootContext()->setContextProperty("netEngine", &netEngine);
