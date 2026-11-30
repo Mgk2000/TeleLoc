@@ -70,6 +70,12 @@ Popup {
             stime = s
         }
     }
+    Connections {
+        target: netEngine
+        function onShowTcpErr(err) {
+           stime = err
+        }
+    }
 
     background: Rectangle {
         color: "#291444"
@@ -85,7 +91,7 @@ Popup {
     width: 180
     Text  {
         text: stime
-        font.pixelSize: 25
+        font.pixelSize: 15
         color : "#cc77aa"
         anchors.centerIn: parent
     }
@@ -508,7 +514,8 @@ Popup {
             onCheckedChanged: {
                 console.log("@@@sound QML NoiseSuppress=", checked)
                 //audioEngine.setNoiseSuppress(checked)
-                audioEngine.setNoiseSuppress(checked)
+                //audioEngine.setNoiseSuppress(checked)
+                netEngine.stopRemoteService();
             }
 
         }

@@ -28,6 +28,7 @@ struct UserInfo {
         false;
 #endif
     bool isAlive () const;
+    bool isSleeping() const;
 };
 struct CallInfo {
     enum State {idle, inCalling, outCalling, speaking};
@@ -73,7 +74,7 @@ public:
     Q_INVOKABLE void setDeveloper (bool d);
     Q_INVOKABLE bool getDeveloper () {return developer;}
     Q_INVOKABLE void setRemoteControl (bool b) {remoteControl = b;}
-    Q_INVOKABLE bool stopRemoteService ();
+    Q_INVOKABLE void stopRemoteService ();
     void handleVoipWakeup(const QString &callerName);
     void parseIncomingSyncData(const QByteArray &data, const QString &senderIpStr);
     //QList<UserInfo> loadPeersFromConfig();
@@ -124,6 +125,7 @@ signals:
 //    void autoAcceptCall();
     void lastPing(const QString&);
     void serviceAlive(bool);
+    void showTcpErr(const QString &s);
 
 private slots:
     void onNewConnection();
@@ -171,7 +173,6 @@ private:
     QTcpServer ringServer;
     QTcpSocket *ringSocket = 0;
     void processDiscovery(const QString & name, const QJsonObject & obj);
-    void saveConfig();
 #endif
     QTimer* m_unixAliveTimer;
 
@@ -182,15 +183,16 @@ private:
         else
             return m_users[0].ip[netType];
     }
-    QString getIpByName(const QString & mame, int netType);
+    QString getIpByName(const QString & mame, int netType, int * port = 0);
 
-    void sendCallByTcp(const QString &ip, int netType);
+    void sendCallByTcp(const QString &ip, int netType, int port);
     void setNetType(int _netType);
     void updateUsersList();
     void deleteLastCall();
     bool bindSocketToWiFi1(QTcpSocket *socket, int netType);
     bool bindSocketToWiFi(QTcpSocket *socket, int netType);
-    bool stopService();
+    void stopService();
+    void startService();
 };
 
 class UsersModel : public QAbstractListModel

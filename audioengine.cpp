@@ -30,9 +30,12 @@ int m_whistleLimit =250000000;
 int m_maxNoWhistleLevel;
 bool m_whistle;
 int m_whistleTicks;
+#ifdef Q_OS_ANDROID
 QJniObject audioManager;
 jint maxSpeakVolume, maxMusicVolume;
 jint VOICE_STREAM_TYPE, MUSIC_STREAM_TYPE, RING_STREAM_TYPE;
+static void setAndroidSpeakerRoute(QJniObject &audioManager, bool useLoudspeaker);
+#endif
 // Переменные вашего энергетического детектора
 long long m_yearlySampleSum = 0;    // Накопленная сумма модулей сэмплов за секунду
 
@@ -43,7 +46,6 @@ int globalSpeakerLevel;
 bool useSpeakerPhone;
 //}
 static void setAndroidCallForegroundService(bool start);
-static void setAndroidSpeakerRoute(QJniObject &audioManager, bool useLoudspeaker);
 void saveAudio();
 void restoreAudio();
 //using namespace polipann;
@@ -246,13 +248,13 @@ void AudioEngine::onSpeakerTick()
             else m_whistleTicks++;*/
         }
     else {
-        qDebug() << "@@@sound audio data=" << m_worker->speakerDataCount << m_sampleCounter << m_sumSample  <<  m_midSample << (int)(m_autoVolumeAttenuator *100) << maxSpeakVolume << maxMusicVolume;
         /*if (m_speakerLevel < m_maxNoWhistleLevel) {
                 m_speakerLevel += 5;
                 setSpeakerLevel(m_speakerLevel, true, true);
                 m_whistleTicks = 0;
         }*/
-
+#ifdef Q_OS_ANDROID
+        qDebug() << "@@@sound audio data=" << m_worker->speakerDataCount << m_sampleCounter << m_sumSample  <<  m_midSample << (int)(m_autoVolumeAttenuator *100) << maxSpeakVolume << maxMusicVolume;
         if (m_sampleCounter)
             noSoundCounter = 0;
         else  {
@@ -264,7 +266,7 @@ void AudioEngine::onSpeakerTick()
                 netEngine->checkConnection();
             }
         }
-
+#endif
     }
     m_worker->speakerDataCount = 0;
     m_sampleCounter = 0;
@@ -590,8 +592,6 @@ void AudioWorker::onReadyReadUdp()
         }
     }
 }
-
-namespace oboe_lib = oboe;
 
     void AudioWorker::initAudio(const QString &targetIp)
     {
@@ -1572,13 +1572,11 @@ void playAndroidResSound(const QString &fileName, bool loop, bool isEarpiece)
     Q_UNUSED(isEarpiece);
 #endif
 }
-
+#endif
 void stopAndroidResSound()
 {
     playAndroidResSound(QString(), false, false);
 }
-#endif
-
 
 void playRing()
 {
@@ -1606,9 +1604,9 @@ void playStop()
 {
     stopAndroidResSound();
 }
+#ifdef Q_OS_ANDROID
 static void setAndroidSpeakerRoute(QJniObject &audioManager, bool useLoudspeaker)
 {
-#ifdef Q_OS_ANDROID
     if (!audioManager.isValid()) return;
 
     // Для Android 12+ (API 31+) используем современный API маршрутизации
@@ -1647,10 +1645,6 @@ static void setAndroidSpeakerRoute(QJniObject &audioManager, bool useLoudspeaker
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
     }
-#else
-    Q_UNUSED(audioManager);
-    Q_UNUSED(useLoudspeaker);
-#endif
 }
 struct AudioStateSnapshot {
     jint mode = 0;
@@ -1665,7 +1659,6 @@ AudioStateSnapshot savedAudio;
 AudioStateSnapshot saveAudioState()
 {
     AudioStateSnapshot state;
-#ifdef Q_OS_ANDROID
     if (!audioManager.isValid()) initAudioManager();
     if (!audioManager.isValid()) return state;
 
@@ -1682,13 +1675,11 @@ AudioStateSnapshot saveAudioState()
             state.commDeviceId = dev.callMethod<jint>("getId", "()I");
         }
     }
-#endif
     return state;
 }
 
 void restoreAudioState(const AudioStateSnapshot& state)
 {
-#ifdef Q_OS_ANDROID
     if (!audioManager.isValid()) return;
 
     // 1. Восстанавливаем режим
@@ -1723,10 +1714,8 @@ void restoreAudioState(const AudioStateSnapshot& state)
 
     QJniEnvironment env;
     if (env->ExceptionCheck()) env->ExceptionClear();
-#else
-    Q_UNUSED(state);
-#endif
 }
+#endif
 void getSpeakerVolumePercentage(bool* inCall, int* percentage, bool* speakerphone)
 {
     // Значения по умолчанию (в том числе для Windows / десктопа)
@@ -1791,8 +1780,9 @@ void getSpeakerVolumePercentage(bool* inCall, int* percentage, bool* speakerphon
 bool savedInCall;
 int savedPercentage;
 bool savedSpeakerPhone;
-
+#ifdef Q_OS_ANDROID
 void saveAudio(){
+
     savedAudio  = saveAudioState();
     //getSpeakerVolumePercentage(&savedInCall, &savedPercentage, &savedSpeakerPhone);
 
@@ -1802,6 +1792,7 @@ void restoreAudio(){
     //setSpeakerVolumePercentage(savedInCall, savedPercentage, savedSpeakerPhone);
 
 }
+#endif
 Q_INVOKABLE void AudioEngine::setSpeakerPhone(bool b) {
  //   useSpeakerPhone = b;
  //   setSpeakerVolumePercentage(true, m_speakerLevel, useSpeakerPhone);

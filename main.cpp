@@ -83,12 +83,12 @@ void myMessageHandler(QtMsgType type, const QMessageLogContext &context, const Q
     default:;
     }
 }
-#include <QJniObject>
 #include <QCoreApplication>
 #include <QDebug>
 
 void requestIgnoreBatteryOptimizations()
 {
+#ifdef Q_OS_ANDROID
     QJniObject context = QNativeInterface::QAndroidApplication::context();
     if (!context.isValid())
         return;
@@ -141,6 +141,7 @@ void requestIgnoreBatteryOptimizations()
     intent.callObjectMethod("addFlags", "(I)Landroid/content/Intent;", flagNewTask);
 
     context.callMethod<void>("startActivity", "(Landroid/content/Intent;)V", intent.object());
+#endif
 }
 
 int main(int argc, char *argv[])

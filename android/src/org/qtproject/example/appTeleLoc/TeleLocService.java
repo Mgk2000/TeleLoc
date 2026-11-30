@@ -274,6 +274,7 @@ private void excludeUserDups(int ind) {
     @Override
     public void onDestroy() {
         m_isRunning = false;
+        Log.w(TAG, "@@@ JAVA onDeastroy");
         try { if (serverSocket != null && !serverSocket.isClosed()) serverSocket.close(); } catch (Exception ignored) {}
         try { if (udpSocket != null && !udpSocket.isClosed()) udpSocket.close(); } catch (Exception ignored) {}
         if (serverThread != null) serverThread.interrupt();
