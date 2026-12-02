@@ -15,17 +15,18 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QGuiApplication>
+#include <QQuickWindow>
 bool developer = false;
 bool isTablet = false;
 bool remoteControl = false;
 NetworkEngine * netEngine;
 QJsonObject jsonConfig;
-NetworkEngine::NetworkEngine(QObject *parent)
-    : QObject(parent), tcpClientSocket(nullptr) {
+NetworkEngine::NetworkEngine(QGuiApplication * _app, QObject *parent)
+    : app(_app), QObject(parent), tcpClientSocket(nullptr) {
     qDebug() << "@@@ NetworkEngine::NetworkEngine 0";
     netEngine = this;
     qDebug() << "@@@ NetworkEngine::NetworkEngine 1";
-
+    startIdleTime = QDateTime::currentDateTime().toSecsSinceEpoch();
 #ifndef Q_OS_ANDROID
     // UDP-приемник на порту 28001 инициализируется и слушает сеть ТОЛЬКО на Windows
     udpSocket = new QUdpSocket(this);
@@ -73,9 +74,28 @@ NetworkEngine::NetworkEngine(QObject *parent)
         qint64 tt = t.toSecsSinceEpoch();
         bool old = tt - lastPingTime > 15;
         emit serviceAlive(!old);
+        //if (callInfo.state == CallInfo::idle && tt-startIdleTime > 20 * 2) {            {
+        //    qWarning() << "@@@ Exit";
+        //    exit(0);
+        //    }
+
     });
     timer20.start();
     ping();
+    QObject::connect(app, &QGuiApplication::applicationStateChanged, [&](Qt::ApplicationState state) {
+        if (state == Qt::ApplicationActive) {
+            qWarning() << "@@@ QGuiApplication::applicationStateChanged";
+            // 1. Принудительно обновляем окно (против черного экрана)
+            for (QWindow *window : app->allWindows()) {
+                if (auto *quickWin = qobject_cast<QQuickWindow *>(window)) {
+                    quickWin->update();
+                }
+            }
+            // 2. Читаем файл конфигурации на предмет активного входящего звонка!
+            getConfig(true);
+        }
+    });
+
 }
 
 NetworkEngine::~NetworkEngine() {
@@ -173,37 +193,76 @@ void NetworkEngine::getConfig(bool readAll) {
 void NetworkEngine::sendDataByTcp(QByteArray data, const QString &targetIp, int port,
                                   bool audioCall)
 {
-    QTcpSocket *socket = new QTcpSocket();
-    bindSocketToWiFi(socket, callInfo.netType);
+    const int maxAttempts = audioCall ? 4 : 1;
+    const int connectTimeoutMs = audioCall ? 5000 : 3000;
+    const int ackTimeoutMs = 3800;
 
-    QObject::connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
-    QObject::connect(socket, &QTcpSocket::errorOccurred, [&](QAbstractSocket::SocketError) {
-        qWarning() << "Ошибка сокета:" << socket->errorString();
-    });
-    socket->connectToHost(targetIp, port);
-    qWarning() << "@@@call SendDataTCP to" << targetIp << "port=" << port << "state=" << socket-> state();
-    qDebug() << "@@@call SendDataTCP" <<QString(data);
+    QString lastErrorStr;
+    QAbstractSocket::SocketState lastState = QAbstractSocket::UnconnectedState;
+    QAbstractSocket::SocketError lastError = QAbstractSocket::UnknownSocketError;
 
-    if (socket->waitForConnected(3000)) {
-        // Форматируем данные так же, как их ждет Java-сервис
-        // QString payload = QString("%1;%2").arg(callerName, callerIp);
-
-        socket->write(data);
-        socket->flush();
-        socket->disconnectFromHost();
-    } else {
-        QString s(socket->errorString());
-        qCritical() << "@@@call Ошибка вызова по TCP:" << s;
-        qCritical() << "@@@call  state="<< socket->state() << "err=" << socket->error();
-        emit showTcpErr(s);
-        if (audioCall)
-        {
-                playBusy();
+    for (int attempt = 1; attempt <= maxAttempts; ++attempt) {
+        QTcpSocket socket;
+        bindSocketToWiFi(&socket, callInfo.netType);
+        port = (attempt % 2 == 0) ? 28501 : 28000;
+        socket.connectToHost(targetIp, port);
+        qWarning() << "@@@call SendDataTCP attempt=" << attempt << "to" << targetIp
+                   << "port=" << port << "state=" << socket.state();
+        if (attempt == 1) {
+            qDebug() << "@@@call SendDataTCP" << QString(data);
         }
-        socket->deleteLater();
+
+        if (socket.waitForConnected(connectTimeoutMs)) {
+            socket.write(data);
+            socket.flush();
+
+            if (!audioCall) {
+                // Обычные служебные TCP-пакеты (не звонок) шлем как раньше без ожидания ACK
+                socket.waitForBytesWritten(500);
+                socket.disconnectFromHost();
+                return;
+            }
+
+            // Для аудиозвонка (audioCall == true) ждем подтверждения "ringing_ack" от службы
+            if (socket.waitForReadyRead(ackTimeoutMs)) {
+                QByteArray resp = socket.readAll();
+                if (resp.contains("ringing_ack")) {
+                    qDebug() << "@@@call Получен ringing_ack на попытке #" << attempt;
+                    socket.disconnectFromHost();
+                    return; // Успешно дозвонились!
+                }
+            }
+
+            lastErrorStr = "Таймаут ожидания ringing_ack";
+            lastState = socket.state();
+            lastError = socket.error();
+            qWarning() << "@@@call Нет ringing_ack на попытке #" << attempt << ", повторяем...";
+            socket.abort();
+        } else {
+            lastErrorStr = socket.errorString();
+            lastState = socket.state();
+            lastError = socket.error();
+            qWarning() << "@@@call Попытка #" << attempt << "не подключилась:" << lastErrorStr;
+            socket.abort();
+        }
+
+        // Если пользователь уже сбросил вызов или это не последняя попытка — небольшая пауза
+        if (audioCall && callInfo.state == CallInfo::idle) {
+            return;
+        }
+        if (attempt < maxAttempts) {
+            QThread::msleep(500);
+        }
+    }
+
+    // Если все 3 попытки провалились — выдаем ошибку и "Занято", как и раньше
+    qCritical() << "@@@call Ошибка вызова по TCP:" << lastErrorStr;
+    qCritical() << "@@@call state=" << lastState << "err=" << lastError;
+    emit showTcpErr(lastErrorStr);
+    if (audioCall) {
+        playBusy();
     }
 }
-
 void NetworkEngine::setRemoteMicLevel(int level)
 {
     QJsonObject obj;
@@ -474,19 +533,17 @@ void NetworkEngine::startAudioCall(const QString &name, int netType) {
     setCallingState(CallInfo::outCalling);
     int port;
     QString targetIp = getIpByName(name, netType, &port);
+    if (targetIp.isEmpty()) {
+        qDebug() << "@@@ СЕТЬ C++ ОШИБКА: Не найден IP-адрес для пользователя:" << name;
+        emit messageReceived("СИСТЕМА", "Ошибка: IP для " + name + " не найден в конфиге.");
+        return;
+    }
     sendCallByTcp(targetIp, netType, port);
     if (callInfo.state == CallInfo::idle)
         return;
     QString s = QString("@@@ StartAudioCall %1 net=%2 %3").arg(name).arg(netType).arg(targetIp);
     qDebug() << s;
     debugMsg(s);
-
-    if (targetIp.isEmpty()) {
-        qDebug() << "@@@ СЕТЬ C++ ОШИБКА: Не найден IP-адрес для пользователя:" << name;
-        emit messageReceived("СИСТЕМА", "Ошибка: IP для " + name + " не найден в конфиге.");
-        return;
-    }
-
 //    m_activeCallNetType = netType;
     callInfo.ip = targetIp;
     callInfo.name = name;
@@ -1082,8 +1139,10 @@ void NetworkEngine::debugMsg(const QString &s)
 }
 void CallInfo::setState(State _state)
 {
+    if (state != idle && _state == idle)
+        netEngine->startIdleTime = QDateTime::currentDateTime().toSecsSinceEpoch();
     state = _state;
-    qDebug() << "@@@state = " << _state;
+    //qDebug() << "@@@state = " << _state;
 }
 void NetworkEngine::unpressCallButtons()
 {

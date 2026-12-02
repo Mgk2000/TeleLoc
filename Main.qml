@@ -35,7 +35,14 @@ ApplicationWindow {
     ListModel {
         id: chatLogModel
     }
-
+    Connections {
+        target: Qt.application
+        function onStateChanged() {
+            if (Qt.application.state === Qt.ApplicationActive) {
+                rootWindow.requestActivate()
+            }
+        }
+    }
     Connections {
         target: netEngine
         function onPeerListChanged() {

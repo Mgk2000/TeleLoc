@@ -13,6 +13,7 @@
 #include <QTimer>
 #include <QAbstractListModel>
 #include <QDateTime>
+#include <QGuiApplication>
 #include "audioengine.h"
 class QLocalServer;
 class QLocalSocket;
@@ -59,7 +60,7 @@ class NetworkEngine : public QObject
 {
     Q_OBJECT
 public:
-    explicit NetworkEngine(QObject *parent = nullptr);
+    explicit NetworkEngine(QGuiApplication * _app , QObject *parent = nullptr);
     ~NetworkEngine();
 
     Q_INVOKABLE bool isNetTypeAvailable(int netType);
@@ -110,6 +111,8 @@ public:
     void setRemoteSpeakerLevel(int level);
     void synchronizeConfig();
     void checkConnection();
+    int startIdleTime;
+
 signals:
     void peerListChanged();
     void messageReceived(const QString &fromIp, const QString &message);
@@ -193,6 +196,8 @@ private:
     bool bindSocketToWiFi(QTcpSocket *socket, int netType);
     void stopService();
     void startService();
+    QGuiApplication *app;
+
 };
 
 class UsersModel : public QAbstractListModel

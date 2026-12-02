@@ -89,6 +89,7 @@ public class TeleLocService extends android.app.Service {
     private String configPath = "";
     private JSONObject lastCall = null;
     private long lastCallTime = 0;
+    private String lastHandledCaller = "";
     public int cnt = 0;
 
     public synchronized void readJsonConfig() {
@@ -346,7 +347,7 @@ private void excludeUserDups(int ind) {
                         if (finalData.length > 0) {
                             String message = new String(finalData, StandardCharsets.UTF_8);
                             Log.w(TAG, "@@@tcp получено: " + message);
-                            handleTcpMessage(message);
+                            handleTcpMessage(message, clientSocket );
                         }
                     } catch (Exception clientEx) {
                         if (m_isRunning) {
@@ -366,30 +367,59 @@ private void excludeUserDups(int ind) {
             }
         }
     }
-
-    private void handleTcpMessage(String message) {
-        try {
-            JSONObject obj = new JSONObject(message);
-            String type = obj.optString("type");
-            if ("incoming_call".equals(type)) {
-                saveCall(obj);
-                triggerFullScreenCall(message);
-                sendToCpp(1, message);
-            } else if ("set_name".equals(type)) {
-                readConfig();
-                String newName = obj.optString("name");
-                synchronized (users) {
-                    if (!users.isEmpty()) users.get(0).setName(newName);
-                }
-                saveConfig();
-            } else if ("synchronize_config".equals(type)) {
-                readConfig();
-            }
-        } catch (JSONException jsonEx) {
-            Log.e(TAG, "@@@Ошибка парсинга TCP JSON: " + jsonEx.getMessage());
-        }
+private void sendRingingAck(Socket clientSocket) {
+    if (clientSocket == null || clientSocket.isClosed()) return;
+    try {
+        OutputStream out = clientSocket.getOutputStream();
+        out.write("{\"type\":\"ringing_ack\"}\n".getBytes(StandardCharsets.UTF_8));
+        out.flush();
+    } catch (Exception e) {
+        Log.w(TAG, "Не удалось отправить ringing_ack: " + e.getMessage());
     }
+}
+private synchronized boolean isDuplicateCall(String callerName) {
+    long now = System.currentTimeMillis();
+    if (!callerName.isEmpty()
+            && callerName.equals(lastHandledCaller)
+            && (now - lastCallTime) < 10000) {
+        return true;
+    }
+    lastHandledCaller = callerName;
+    return false;
+}
+private void handleTcpMessage(String message, Socket clientSocket) {
+    try {
+        JSONObject obj = new JSONObject(message);
+        String type = obj.optString("type");
+        if ("incoming_call".equals(type)) {
+            String callerName = obj.optString("name", obj.optString("callerName", ""));
 
+            // 1. Сразу отвечаем звонящему, что вызов принят (чтобы он перестал долбить повторами)
+            sendRingingAck(clientSocket);
+
+            // 2. Если от этого же абонента уже был вызов в последние 10 секунд — игнорируем дубль
+            if (isDuplicateCall(callerName)) {
+                Log.d(TAG, "@@@ Игнорируем повторный вызов от: " + callerName);
+                return;
+            }
+
+            saveCall(obj);
+            triggerFullScreenCall(message);
+            sendToCpp(1, message);
+        } else if ("set_name".equals(type)) {
+            readConfig();
+            String newName = obj.optString("name");
+            synchronized (users) {
+                if (!users.isEmpty()) users.get(0).setName(newName);
+            }
+            saveConfig();
+        } else if ("synchronize_config".equals(type)) {
+            readConfig();
+        }
+    } catch (JSONException jsonEx) {
+        Log.e(TAG, "@@@Ошибка парсинга TCP JSON: " + jsonEx.getMessage());
+    }
+}
 private void startSendDiscovery() {
     discoveryThread = new Thread(() -> {
         while (m_isRunning) {
@@ -518,50 +548,54 @@ private void startUdpReceiver() {
         udpThread.start();
     }
 
-    public void triggerFullScreenCall(String callStr) {
-        Log.d(TAG, "@@@ [Java Service] Вызов triggerFullScreenCall(): " + callStr);
-        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-        if (pm != null) {
-            @SuppressWarnings("deprecation")
-            PowerManager.WakeLock wl = pm.newWakeLock(
-                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK
-                            | PowerManager.ACQUIRE_CAUSES_WAKEUP
-                            | PowerManager.ON_AFTER_RELEASE,
-                    "TeleLoc:CallWakeLock"
-            );
-            wl.acquire(10000);
-        }
+public void triggerFullScreenCall(String callStr) {
+    Log.d(TAG, "@@@ [Java Service] Вызов triggerFullScreenCall(): " + callStr);
 
-        Intent callIntent = getPackageManager().getLaunchIntentForPackage(getPackageName());
-        if (callIntent == null) return;
+    PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+    if (pm != null) {
+        @SuppressWarnings("deprecation")
+        PowerManager.WakeLock wl = pm.newWakeLock(
+                PowerManager.FULL_WAKE_LOCK
+                        | PowerManager.ACQUIRE_CAUSES_WAKEUP
+                        | PowerManager.ON_AFTER_RELEASE,
+                "TeleLoc:CallWakeLock"
+        );
+        wl.acquire(10000);
+    }
 
-        callIntent.setAction("org.qtproject.example.appTeleLoc.WAKE_UP_ACTION");
+    // 1. Выводим основной процесс (где живет TeleLocActivity) из заморозки ядра
+    Intent unfreezeIntent = new Intent(getPackageName() + ".UNFREEZE");
+    unfreezeIntent.setPackage(getPackageName());
+    sendBroadcast(unfreezeIntent);
+
+    // 2. Через 150 мс поднимаем TeleLocActivity (процесс к этому моменту уже разморожен)
+    new Handler(Looper.getMainLooper()).postDelayed(() -> {
+        Intent callIntent = new Intent(this, TeleLocActivity.class);
+        callIntent.setAction(getPackageName() + ".WAKE_UP_ACTION");
         callIntent.putExtra("callerName", callStr);
         callIntent.putExtra("remoteIp", "0.0.0.0");
         callIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                 | Intent.FLAG_ACTIVITY_CLEAR_TOP
                 | Intent.FLAG_ACTIVITY_SINGLE_TOP);
 
-        try {
-            startActivity(callIntent);
-        } catch (Exception e) {
-            Log.w(TAG, "Background startActivity заблокирован ОС Android (используем FullScreenIntent)");
-        }
-
         NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         if (manager != null) {
-            int pendingFlags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
-                    ? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-                    : PendingIntent.FLAG_UPDATE_CURRENT;
-            PendingIntent fullScreenPendingIntent = PendingIntent.getActivity(this, 0, callIntent, pendingFlags);
+            int requestCode = (int) (System.currentTimeMillis() & 0xfffffff);
+            int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+            PendingIntent fullScreenPendingIntent = PendingIntent.getActivity(this, requestCode, callIntent, pendingFlags);
 
             Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                     ? new Notification.Builder(this, CHANNEL_ID_VOIP)
                     : new Notification.Builder(this);
 
+            Notification.Action answerAction = new Notification.Action.Builder(
+                    android.R.drawable.ic_menu_call, "Ответить", fullScreenPendingIntent).build();
+
             builder.setSmallIcon(android.R.drawable.ic_menu_call)
                     .setContentTitle("Входящий вызов")
                     .setContentText("Вызывает: " + callStr)
+                    .setContentIntent(fullScreenPendingIntent) // Чтобы работал тап по самой плашке
+                    .addAction(answerAction)
                     .setAutoCancel(true)
                     .setOngoing(true)
                     .setCategory(Notification.CATEGORY_CALL)
@@ -575,7 +609,14 @@ private void startUdpReceiver() {
                 try { manager.cancel(102); } catch (Exception ignored) {}
             }, 15000);
         }
-    }
+
+        try {
+            startActivity(callIntent);
+        } catch (Exception e) {
+            Log.w(TAG, "Background startActivity заблокирован ОС (работает FullScreenIntent)");
+        }
+    }, 150);
+}
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {

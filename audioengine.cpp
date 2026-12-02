@@ -259,11 +259,12 @@ void AudioEngine::onSpeakerTick()
             noSoundCounter = 0;
         else  {
             noSoundCounter ++;
-            if (noSoundCounter >=30)
+            if (noSoundCounter >=10)
             {
                 qWarning() << "@@@sound No audio data Recheck connection" ;
-               noSoundCounter = 0;
-                netEngine->checkConnection();
+                noSoundCounter = 0;
+                //netEngine->checkConnection();
+                netEngine->stopAudioCall(true);
             }
         }
 #endif

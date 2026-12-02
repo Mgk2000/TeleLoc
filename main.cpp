@@ -85,6 +85,7 @@ void myMessageHandler(QtMsgType type, const QMessageLogContext &context, const Q
 }
 #include <QCoreApplication>
 #include <QDebug>
+#include <QQuickWindow>
 
 void requestIgnoreBatteryOptimizations()
 {
@@ -155,6 +156,8 @@ int main(int argc, char *argv[])
 #endif
     qputenv("QT_LOGGING_RULES", "qt.accessibility*=false");
     qputenv("QT_ANDROID_DISABLE_ACCESSIBILITY", "1");
+    // 1. Обязательно для Samsung/Xiaomi: Vulkan теряет контекст после долгого сна
+    qputenv("QSG_RHI_BACKEND", "opengl");
 
     QGuiApplication app(argc, argv);
     QQuickStyle::setStyle("Basic");
@@ -223,7 +226,7 @@ int main(int argc, char *argv[])
 #endif
 
     QQmlApplicationEngine engine;
-    NetworkEngine netEngine;
+    NetworkEngine netEngine(&app);
 #ifdef Q_OS_ANDROID
     // БЛОК 4: ИСПРАВЛЕННЫЙ ПОТОКОБЕЗОПАСНЫЙ ЗАПУСК ФОНОВОЙ СЛУЖБЫ В ОТДЕЛЬНОМ ПРОЦЕССЕ
     QTimer::singleShot(1000, []() {
@@ -315,6 +318,16 @@ int main(int argc, char *argv[])
                 QCoreApplication::exit(-1);
         }, Qt::QueuedConnection);
     engine.load(url);
+    QObject::connect(&app, &QGuiApplication::applicationStateChanged, [&](Qt::ApplicationState state) {
+        if (state == Qt::ApplicationActive) {
+            for (QWindow *window : app.allWindows()) {
+                if (auto *quickWin = qobject_cast<QQuickWindow *>(window)) {
+                    quickWin->update();
+                }
+            }
+        }
+    });
+
     int result = app.exec();
 
 #ifdef Q_OS_ANDROID
