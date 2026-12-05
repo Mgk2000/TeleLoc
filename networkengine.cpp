@@ -126,11 +126,6 @@ void NetworkEngine::getConfig(bool readAll) {
             // qDebug() << "@@@ get config 3.4";
             u.name = peerObj["name"].toString();
             u.lastPing = peerObj["lastPing"].toInteger();
-#ifdef Q_OS_ANDROID
-            u.android = true;
-#else
-            u.android = false;
-#endif
             QJsonArray ipArr = peerObj["ip"].toArray();
             // qDebug() << "@@@ get config 3.5 ipArr=" << ipArr;
             for (int i =0; i< 3; i++)
@@ -138,6 +133,28 @@ void NetworkEngine::getConfig(bool readAll) {
             m_users.append(u);
             //qDebug() << "@@@ get config 3.6";
         }
+    }
+    else
+    {
+        UserInfo u;
+        u.name = "Newuser";
+        for (int i = 0; i< 3; i++)
+            u.ip[i] =  "";
+#ifdef Q_OS_ANDROID
+        u.android = true;
+#else
+        u.android = false;
+#endif
+        m_users.append(u);
+        QJsonArray arr;
+        for (int i =0; i< 3; i++)
+            arr.append("");
+        QJsonObject obj0;
+        obj0["name"] = u.name;
+        obj0["ip"] = arr;
+        obj0["android"] = u.android;
+        peersArray.append(obj0);
+        jsonConfig["peers"] = peersArray;
     }
     //qDebug() << "@@@ get config 4" ;
     if (!readAll)
@@ -193,76 +210,37 @@ void NetworkEngine::getConfig(bool readAll) {
 void NetworkEngine::sendDataByTcp(QByteArray data, const QString &targetIp, int port,
                                   bool audioCall)
 {
-    const int maxAttempts = audioCall ? 4 : 1;
-    const int connectTimeoutMs = audioCall ? 5000 : 3000;
-    const int ackTimeoutMs = 3800;
+    QTcpSocket *socket = new QTcpSocket();
+    bindSocketToWiFi(socket, callInfo.netType);
 
-    QString lastErrorStr;
-    QAbstractSocket::SocketState lastState = QAbstractSocket::UnconnectedState;
-    QAbstractSocket::SocketError lastError = QAbstractSocket::UnknownSocketError;
+    QObject::connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
+    QObject::connect(socket, &QTcpSocket::errorOccurred, [&](QAbstractSocket::SocketError) {
+        qWarning() << "Ошибка сокета:" << socket->errorString();
+    });
+    socket->connectToHost(targetIp, port);
+    qWarning() << "@@@call SendDataTCP to" << targetIp << "port=" << port << "state=" << socket-> state();
+    qDebug() << "@@@call SendDataTCP" <<QString(data);
 
-    for (int attempt = 1; attempt <= maxAttempts; ++attempt) {
-        QTcpSocket socket;
-        bindSocketToWiFi(&socket, callInfo.netType);
-        port = (attempt % 2 == 0) ? 28501 : 28000;
-        socket.connectToHost(targetIp, port);
-        qWarning() << "@@@call SendDataTCP attempt=" << attempt << "to" << targetIp
-                   << "port=" << port << "state=" << socket.state();
-        if (attempt == 1) {
-            qDebug() << "@@@call SendDataTCP" << QString(data);
+    if (socket->waitForConnected(3000)) {
+        // Форматируем данные так же, как их ждет Java-сервис
+        // QString payload = QString("%1;%2").arg(callerName, callerIp);
+
+        socket->write(data);
+        socket->flush();
+        socket->disconnectFromHost();
+    } else {
+        QString s(socket->errorString());
+        qCritical() << "@@@call Ошибка вызова по TCP:" << s;
+        qCritical() << "@@@call  state="<< socket->state() << "err=" << socket->error();
+        emit showTcpErr(s);
+        if (audioCall)
+        {
+                playBusy();
         }
-
-        if (socket.waitForConnected(connectTimeoutMs)) {
-            socket.write(data);
-            socket.flush();
-
-            if (!audioCall) {
-                // Обычные служебные TCP-пакеты (не звонок) шлем как раньше без ожидания ACK
-                socket.waitForBytesWritten(500);
-                socket.disconnectFromHost();
-                return;
-            }
-
-            // Для аудиозвонка (audioCall == true) ждем подтверждения "ringing_ack" от службы
-            if (socket.waitForReadyRead(ackTimeoutMs)) {
-                QByteArray resp = socket.readAll();
-                if (resp.contains("ringing_ack")) {
-                    qDebug() << "@@@call Получен ringing_ack на попытке #" << attempt;
-                    socket.disconnectFromHost();
-                    return; // Успешно дозвонились!
-                }
-            }
-
-            lastErrorStr = "Таймаут ожидания ringing_ack";
-            lastState = socket.state();
-            lastError = socket.error();
-            qWarning() << "@@@call Нет ringing_ack на попытке #" << attempt << ", повторяем...";
-            socket.abort();
-        } else {
-            lastErrorStr = socket.errorString();
-            lastState = socket.state();
-            lastError = socket.error();
-            qWarning() << "@@@call Попытка #" << attempt << "не подключилась:" << lastErrorStr;
-            socket.abort();
-        }
-
-        // Если пользователь уже сбросил вызов или это не последняя попытка — небольшая пауза
-        if (audioCall && callInfo.state == CallInfo::idle) {
-            return;
-        }
-        if (attempt < maxAttempts) {
-            QThread::msleep(500);
-        }
-    }
-
-    // Если все 3 попытки провалились — выдаем ошибку и "Занято", как и раньше
-    qCritical() << "@@@call Ошибка вызова по TCP:" << lastErrorStr;
-    qCritical() << "@@@call state=" << lastState << "err=" << lastError;
-    emit showTcpErr(lastErrorStr);
-    if (audioCall) {
-        playBusy();
+        socket->deleteLater();
     }
 }
+
 void NetworkEngine::setRemoteMicLevel(int level)
 {
     QJsonObject obj;
@@ -501,6 +479,19 @@ void NetworkEngine::parseIncomingSyncData(const QByteArray &data, const QString 
     else if (type == "stop_service")
     {
         stopService();
+    }
+    else if (type == "request_levels")
+    {
+        audioEngine->sendLevels();
+    }
+
+
+    else if (type == "send_levels")
+    {
+        int mic = obj["mic_level"].toInt();
+        int speak = obj["speaker_level"].toInt();
+        qDebug() << "@@@sound setLevels" << mic << speak;
+        audioEngine->updateRemoteLevels(mic, speak);
     }
     else if (type[0] == '{')
     {
@@ -1087,15 +1078,25 @@ void NetworkEngine::setDeveloper(bool d)
     //saveSettings();
 }
 
+void NetworkEngine::setRemoteControl(bool b) {
+    remoteControl = b;
+    if (b) {
+        audioEngine->requestRemoteLevels();
+    }
+    else {
+        audioEngine->updateLevels();
+    }
+}
+
 void NetworkEngine::stopRemoteService()
 {
     QJsonObject obj;
     obj["type"] = "stop_service";
     sendTCP(obj);
 }
-#ifdef Q_OS_ANDROID
 void NetworkEngine::stopService()
 {
+#ifdef Q_OS_ANDROID
     // Работает как из Activity, так и из самого Service
     QJniObject context = QNativeInterface::QAndroidApplication::context();
     if (context.isValid()) {
@@ -1111,11 +1112,13 @@ void NetworkEngine::stopService()
 //                                 "(Landroid/content/Intent;)Landroid/content/ComponentName;",
 //                                 intent.object());
     }
+#endif
 
 }
 
 void NetworkEngine::startService()
 {
+#ifdef Q_OS_ANDROID
     QJniObject context = QNativeInterface::QAndroidApplication::context();
     if (context.isValid()) {
         QJniObject classNameStr = QJniObject::fromString("org.qtproject.example.appTeleLoc.TeleLocService");
@@ -1130,9 +1133,9 @@ void NetworkEngine::startService()
                                          "(Landroid/content/Intent;)Landroid/content/ComponentName;",
                                          intent.object());
     }
+#endif
 
 }
-#endif
 void NetworkEngine::debugMsg(const QString &s)
 {
     emit messageReceived("Dbg" , s);

@@ -74,7 +74,7 @@ public:
     Q_INVOKABLE void debugUsers();
     Q_INVOKABLE void setDeveloper (bool d);
     Q_INVOKABLE bool getDeveloper () {return developer;}
-    Q_INVOKABLE void setRemoteControl (bool b) {remoteControl = b;}
+    Q_INVOKABLE void setRemoteControl (bool b);
     Q_INVOKABLE void stopRemoteService ();
     void handleVoipWakeup(const QString &callerName);
     void parseIncomingSyncData(const QByteArray &data, const QString &senderIpStr);

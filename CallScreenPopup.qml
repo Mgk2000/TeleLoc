@@ -69,6 +69,15 @@ Popup {
         function onUpdateSpeakerTimer(s) {
             stime = s
         }
+        function onShowLevels (m, s) {
+            console.log("@@@QML onShowLevels", m , s)
+            callScreenPopup.speakerLevel = s
+            callScreenPopup.micLevel = m
+
+            micSpinBox.value = m
+            speakerSpinBox.value = s;
+        }
+
     }
     Connections {
         target: netEngine
@@ -169,6 +178,7 @@ Popup {
                     editable: true; stepSize: 5
 
                     onValueModified: {
+                        console.log("@@@QMLsound micLevel=", micLevel);
                         micLevel = value
                         audioEngine.setMicLevel(value, true, false)
                     }
@@ -202,6 +212,7 @@ Popup {
                     editable: true; stepSize: 5
 
                     onValueModified: {
+                        console.log("@@@QMLsound speakerLevel=", value);
                         callScreenPopup.speakerLevel = value
                         audioEngine.setSpeakerLevel(value, true, false)
                     }
@@ -255,6 +266,7 @@ Popup {
             onCheckedChanged: {
                 audioEngine.setSpeakerPhone(speakerbutton.checked)
                 console.log("@@@QML SpeakerPhone=", audioEngine.isSpeakerPhone(), speakerbutton.checked)
+                speakerSpinBox.value = speakerbutton.checked ? 200 : 30
             }
         }
 
@@ -446,7 +458,7 @@ Popup {
 
             onCheckedChanged: {
                 netEngine.setRemoteControl(checked)
-                var m = audioEngine.getMicLevel()
+            /*    var m = audioEngine.getMicLevel()
                 var s = audioEngine.getSpeakerLevel()
                 var rm = audioEngine.getRemoteMicLevel()
                 var rs = audioEngine.getRemoteSpeakerLevel()
@@ -456,7 +468,7 @@ Popup {
                 } else {
                     customCallScreen.setSpekVal(s)
                     customCallScreen.setMicVal(m)
-                }
+                }*/
             }
         }
         // Кнопка 2: Запись аудио разговора (btnRecord) — Сдержанная красная

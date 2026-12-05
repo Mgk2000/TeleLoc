@@ -347,7 +347,7 @@ private void excludeUserDups(int ind) {
                         if (finalData.length > 0) {
                             String message = new String(finalData, StandardCharsets.UTF_8);
                             Log.w(TAG, "@@@tcp получено: " + message);
-                            handleTcpMessage(message, clientSocket );
+                            handleTcpMessage(message);
                         }
                     } catch (Exception clientEx) {
                         if (m_isRunning) {
@@ -367,59 +367,30 @@ private void excludeUserDups(int ind) {
             }
         }
     }
-private void sendRingingAck(Socket clientSocket) {
-    if (clientSocket == null || clientSocket.isClosed()) return;
-    try {
-        OutputStream out = clientSocket.getOutputStream();
-        out.write("{\"type\":\"ringing_ack\"}\n".getBytes(StandardCharsets.UTF_8));
-        out.flush();
-    } catch (Exception e) {
-        Log.w(TAG, "Не удалось отправить ringing_ack: " + e.getMessage());
-    }
-}
-private synchronized boolean isDuplicateCall(String callerName) {
-    long now = System.currentTimeMillis();
-    if (!callerName.isEmpty()
-            && callerName.equals(lastHandledCaller)
-            && (now - lastCallTime) < 10000) {
-        return true;
-    }
-    lastHandledCaller = callerName;
-    return false;
-}
-private void handleTcpMessage(String message, Socket clientSocket) {
-    try {
-        JSONObject obj = new JSONObject(message);
-        String type = obj.optString("type");
-        if ("incoming_call".equals(type)) {
-            String callerName = obj.optString("name", obj.optString("callerName", ""));
 
-            // 1. Сразу отвечаем звонящему, что вызов принят (чтобы он перестал долбить повторами)
-            sendRingingAck(clientSocket);
-
-            // 2. Если от этого же абонента уже был вызов в последние 10 секунд — игнорируем дубль
-            if (isDuplicateCall(callerName)) {
-                Log.d(TAG, "@@@ Игнорируем повторный вызов от: " + callerName);
-                return;
+    private void handleTcpMessage(String message) {
+        try {
+            JSONObject obj = new JSONObject(message);
+            String type = obj.optString("type");
+            if ("incoming_call".equals(type)) {
+                saveCall(obj);
+                triggerFullScreenCall(message);
+                sendToCpp(1, message);
+            } else if ("set_name".equals(type)) {
+                readConfig();
+                String newName = obj.optString("name");
+                synchronized (users) {
+                    if (!users.isEmpty()) users.get(0).setName(newName);
+                }
+                saveConfig();
+            } else if ("synchronize_config".equals(type)) {
+                readConfig();
             }
-
-            saveCall(obj);
-            triggerFullScreenCall(message);
-            sendToCpp(1, message);
-        } else if ("set_name".equals(type)) {
-            readConfig();
-            String newName = obj.optString("name");
-            synchronized (users) {
-                if (!users.isEmpty()) users.get(0).setName(newName);
-            }
-            saveConfig();
-        } else if ("synchronize_config".equals(type)) {
-            readConfig();
+        } catch (JSONException jsonEx) {
+            Log.e(TAG, "@@@Ошибка парсинга TCP JSON: " + jsonEx.getMessage());
         }
-    } catch (JSONException jsonEx) {
-        Log.e(TAG, "@@@Ошибка парсинга TCP JSON: " + jsonEx.getMessage());
     }
-}
+
 private void startSendDiscovery() {
     discoveryThread = new Thread(() -> {
         while (m_isRunning) {

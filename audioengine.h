@@ -75,6 +75,7 @@ signals:
 
     void NotchChanged();
     void attSpeakerChanged(float);
+    //void soundSpinBox(int);
 private slots:
     void onReadyReadUdp();
     // Избавляемся от QTimer и readyRead() для микрофона на Android, Oboe пушит данные сам через onAudioReady
@@ -188,6 +189,10 @@ public:
     Q_INVOKABLE void setPreventWhistle(bool bn);
     Q_INVOKABLE bool isSpeakerPhone();
     Q_INVOKABLE void setSpeakerPhone(bool b);
+    void sendLevels();
+    void updateRemoteLevels(int, int);
+    void requestRemoteLevels();
+    void updateLevels();
 signals:
     void micVolumeUpdated(int volume);
     void netVolumeUpdated(int volume);
@@ -199,6 +204,8 @@ signals:
     void remoteSetSpeakerLevel(int);
     void showAttenuator(int);
     void updateSpeakerTimer(const QString &stimer);
+    void showLevels(int, int);
+
 private:
     void readLevels();
 

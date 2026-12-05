@@ -209,8 +209,44 @@ void AudioEngine::saveConfigLevels(int mic, int speek)
     int mic1 = jsonConfig["mic_level"].toInt();
     qDebug() << "@@@sound SaveConfig mic=" << mic << "mic1=" << mic1 <<"speaker=" << speek;
     netEngine->synchronizeConfig();
-    QTimer::singleShot(500, qApp, [](){ debugConfig();});
+    //QTimer::singleShot(500, qApp, [](){ debugConfig();});
 }
+
+void AudioEngine::requestRemoteLevels()
+{
+    QJsonObject obj;
+    obj["type"] = "request_levels";
+    netEngine->sendTCP(obj);
+}
+void AudioEngine::sendLevels()
+{
+    QJsonObject obj;
+    obj["type"] = "send_levels";
+    obj["mic_level"] = m_micLevel;
+    obj["speaker_level"] = m_speakerLevel;
+    netEngine->sendTCP(obj);
+}
+
+void AudioEngine::updateRemoteLevels(int m, int s)
+{
+    remoteMicLevel = m;
+    remoteSpeakerLevel = s;
+    emit showLevels(m, s);
+}
+void AudioEngine::updateLevels()
+{
+    int m, s;
+    if (remoteControl) {
+        m = remoteMicLevel;
+        s = remoteSpeakerLevel;
+    } else {
+        m = m_micLevel;
+        s =  m_speakerLevel;;
+    }
+    emit showLevels(m, s);
+
+}
+
 void AudioEngine::initConfigLevels()
 {
     qWarning() << "@@@sound initConfigLevels()-----------------------------------------------------------------------";
@@ -254,7 +290,7 @@ void AudioEngine::onSpeakerTick()
                 m_whistleTicks = 0;
         }*/
 #ifdef Q_OS_ANDROID
-        qDebug() << "@@@sound audio data=" << m_worker->speakerDataCount << m_sampleCounter << m_sumSample  <<  m_midSample << (int)(m_autoVolumeAttenuator *100) << maxSpeakVolume << maxMusicVolume;
+        //qDebug() << "@@@sound audio data=" << m_worker->speakerDataCount << m_sampleCounter << m_sumSample  <<  m_midSample << (int)(m_autoVolumeAttenuator *100) << maxSpeakVolume << maxMusicVolume;
         if (m_sampleCounter)
             noSoundCounter = 0;
         else  {
@@ -289,7 +325,7 @@ void AudioEngine::saveAttenuatedSpeakerLevel(float l)
     l = l /5 * 5;
     jsonConfig["speaker_level"] = level;
     saveConfig();
-    qDebug() << "@@@sound AttenuatedSpeaker" << level;
+    //qDebug() << "@@@sound AttenuatedSpeaker" << level;
 }
 
 // ============================================================================
@@ -546,7 +582,7 @@ void AudioWorker::onReadyReadUdp()
             }
 
             m_yearlySampleSum = 0;
-            m_sampleCounter = 0;
+         //   m_sampleCounter = 0;
         }
 
         // КИХ-фильтр сглаживания (мягкий срез высоких частот)
@@ -1442,12 +1478,8 @@ void setSpeakerVolumePercentage(bool inCall, int percentage, bool speakerphone)
 #endif
 }
 #ifdef Q_OS_ANDROID
-#include <QFile>
-#include <QStandardPaths>
-#include <QFileInfo>
-
 static QJniObject s_androidMediaPlayer;
-
+#endif
 void playAndroidResSound(const QString &fileName, bool loop, bool isEarpiece)
 {
 #ifdef Q_OS_ANDROID
@@ -1573,10 +1605,11 @@ void playAndroidResSound(const QString &fileName, bool loop, bool isEarpiece)
     Q_UNUSED(isEarpiece);
 #endif
 }
-#endif
 void stopAndroidResSound()
 {
+#ifdef Q_OS_ANDROID
     playAndroidResSound(QString(), false, false);
+#endif
 }
 
 void playRing()
@@ -1781,23 +1814,23 @@ void getSpeakerVolumePercentage(bool* inCall, int* percentage, bool* speakerphon
 bool savedInCall;
 int savedPercentage;
 bool savedSpeakerPhone;
-#ifdef Q_OS_ANDROID
 void saveAudio(){
+#ifdef Q_OS_ANDROID
 
     savedAudio  = saveAudioState();
     //getSpeakerVolumePercentage(&savedInCall, &savedPercentage, &savedSpeakerPhone);
-
+#endif
 }
 void restoreAudio(){
+#ifdef Q_OS_ANDROID
     restoreAudioState(savedAudio);
     //setSpeakerVolumePercentage(savedInCall, savedPercentage, savedSpeakerPhone);
-
-}
 #endif
+}
 Q_INVOKABLE void AudioEngine::setSpeakerPhone(bool b) {
  //   useSpeakerPhone = b;
  //   setSpeakerVolumePercentage(true, m_speakerLevel, useSpeakerPhone);
-    int level =  b ? 400: 80;
+    int level =  b ? 200: 30;
  setSpeakerLevel(level, true, true);
     //emit initSpeakerLevel(level);
 }
