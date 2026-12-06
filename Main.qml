@@ -31,6 +31,7 @@ ApplicationWindow {
     property bool developer: netEngine.isDeveloper()
     property string lastpingtime : "00:00:00"
     property bool servicealive : false
+    property string tcppingtime : "00:00:00"
 
     ListModel {
         id: chatLogModel
@@ -91,6 +92,9 @@ ApplicationWindow {
         }
         function onServiceAlive(b) {
             servicealive = b
+        }
+        function onShowLocalTcpPing(s) {
+            tcppingtime = s
         }
     }
 
@@ -284,9 +288,9 @@ ApplicationWindow {
                     }
                     TextField {
                         id : lastping
-                        width : 100
+                        width : 200
                         x: settingsButton.right
-                        text: lastpingtime
+                        text: lastpingtime + "  " + tcppingtime
                         color: "#00dd00"
                         font.pixelSize: 22
                         horizontalAlignment: Text.AlignHCenter

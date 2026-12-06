@@ -14,6 +14,7 @@
 #include <QAbstractListModel>
 #include <QDateTime>
 #include <QGuiApplication>
+#include <QJsonDocument>
 #include "audioengine.h"
 class QLocalServer;
 class QLocalSocket;
@@ -22,6 +23,9 @@ struct UserInfo {
     QString name;
     QString ip[3] = {"","",""};
     qint64 lastPing = 0;
+    qint64 longPing = 0;
+    qint64 TcpPing = 0;
+    qint64 udpPing = 0;
     bool android =
 #ifdef Q_OS_ANDROID
         true;
@@ -54,6 +58,7 @@ extern bool remoteControl;
 extern QJsonObject jsonConfig;
 void saveConfig();
 void saveConfig(const QJsonObject& obj);
+inline QByteArray jsonData(const QJsonObject & obj) {return QJsonDocument(obj).toJson(QJsonDocument::Compact);}
 void debugConfig();
 class UsersModel;
 class NetworkEngine : public QObject
@@ -95,7 +100,7 @@ public:
     AudioEngine *audioEngine;
     UsersModel* usersModel;
 
-    QByteArray getCallData(int netType);
+    QByteArray getCallData(int netType, int port, bool tcp);
     Q_INVOKABLE void masterStartRecording();
     Q_INVOKABLE void masterStopRecording();
 
@@ -113,6 +118,7 @@ public:
     void checkConnection();
     int startIdleTime;
 
+    void sendDataByUdp(const QByteArray &data, const QString &targetIp);
 signals:
     void peerListChanged();
     void messageReceived(const QString &fromIp, const QString &message);
@@ -129,7 +135,7 @@ signals:
     void lastPing(const QString&);
     void serviceAlive(bool);
     void showTcpErr(const QString &s);
-
+    void showLocalTcpPing(const QString&);
 private slots:
     void onNewConnection();
     void onReadyTcpRead();
@@ -161,7 +167,9 @@ private:
     void rejectBusy(const QString & ip);
     qint64 lastReadConfigTime = 0, lastPingTime = 0;
     void setCallingState(CallInfo::State);
-    void ping();
+    void discoveryPing();
+
+    void sendPings();
     QTimer timer20;
 
 #ifdef Q_OS_ANDROID
@@ -193,10 +201,11 @@ private:
     void updateUsersList();
     void deleteLastCall();
     bool bindSocketToWiFi1(QTcpSocket *socket, int netType);
-    bool bindSocketToWiFi(QTcpSocket *socket, int netType);
+    bool bindSocketToWiFi(QAbstractSocket *socket, int netType);
     void stopService();
     void startService();
     QGuiApplication *app;
+    void usersToConfig();
 
 };
 

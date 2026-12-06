@@ -44,6 +44,7 @@ import java.util.Enumeration;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.time.Instant;
 
 public class TeleLocService extends android.app.Service {
     private static final String TAG = "TeleLocService";
@@ -385,6 +386,10 @@ private void excludeUserDups(int ind) {
                 saveConfig();
             } else if ("synchronize_config".equals(type)) {
                 readConfig();
+            } else if ("local_tcp_ping".equals(type)) {
+                readConfig();
+                configObj.put("local_tcp_ping", Instant.now().getEpochSecond() );
+                saveConfig();
             }
         } catch (JSONException jsonEx) {
             Log.e(TAG, "@@@Ошибка парсинга TCP JSON: " + jsonEx.getMessage());

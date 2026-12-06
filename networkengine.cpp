@@ -74,6 +74,13 @@ NetworkEngine::NetworkEngine(QGuiApplication * _app, QObject *parent)
         qint64 tt = t.toSecsSinceEpoch();
         bool old = tt - lastPingTime > 15;
         emit serviceAlive(!old);
+        readJsonConfig();
+        qDebug() << jsonConfig;
+        tt = jsonConfig["local_tcp_ping"].toInt();
+        t.setSecsSinceEpoch(tt);
+        QString s(t.toString("hh:mm:ss"));
+        emit showLocalTcpPing(s);
+        sendPings();
         //if (callInfo.state == CallInfo::idle && tt-startIdleTime > 20 * 2) {            {
         //    qWarning() << "@@@ Exit";
         //    exit(0);
@@ -81,7 +88,7 @@ NetworkEngine::NetworkEngine(QGuiApplication * _app, QObject *parent)
 
     });
     timer20.start();
-    ping();
+    discoveryPing();
     QObject::connect(app, &QGuiApplication::applicationStateChanged, [&](Qt::ApplicationState state) {
         if (state == Qt::ApplicationActive) {
             qWarning() << "@@@ QGuiApplication::applicationStateChanged";
@@ -206,10 +213,26 @@ void NetworkEngine::getConfig(bool readAll) {
     // qDebug() << "@@@ getConfig exit";
 
 }
-
+void NetworkEngine::usersToConfig() {
+    QJsonArray peersArr;
+    for (int i =0; i< m_users.count(); i++){
+        UserInfo& u = m_users[i];
+        QJsonObject uobj;
+        uobj["name"] = u.name;
+        uobj["android"] = u.android;
+        uobj["last_ping"] = u.lastPing;
+        QJsonArray ipArr;
+        for (int j =0; j< 3; j++)
+            ipArr.append(u.ip[j]);
+        uobj["ip"] = ipArr;
+        peersArr.append(uobj);
+    }
+    jsonConfig["peers"] = peersArr;
+}
 void NetworkEngine::sendDataByTcp(QByteArray data, const QString &targetIp, int port,
                                   bool audioCall)
 {
+    QTimer:: singleShot(100, this, [this, data, port, targetIp, audioCall] () {
     QTcpSocket *socket = new QTcpSocket();
     bindSocketToWiFi(socket, callInfo.netType);
 
@@ -238,6 +261,29 @@ void NetworkEngine::sendDataByTcp(QByteArray data, const QString &targetIp, int 
                 playBusy();
         }
         socket->deleteLater();
+    }
+    });
+}
+void NetworkEngine::sendDataByUdp(const QByteArray &data, const QString &targetIp)
+{
+    const quint16 udpPort = 28001; // Тот же UDP_PORT, который слушает TeleLocService
+    QUdpSocket socket;
+    bindSocketToWiFi(&socket, callInfo.netType);
+
+    qDebug() << "@@@call SendCallUDP to" << targetIp << "port=" << udpPort << QString(data);
+
+    // Отправляем серию из 3 пакетов с интервалом 150 мс для гарантированной доставки по Wi-Fi
+    for (int i = 0; i < 3; ++i) {
+        if (callInfo.state == CallInfo::idle) {
+            return;
+        }
+        qint64 sent = socket.writeDatagram(data, QHostAddress(targetIp), udpPort);
+        if (sent == -1) {
+            qWarning() << "@@@call Ошибка отправки UDP #" << (i + 1) << ":" << socket.errorString();
+        }
+        if (i < 2) {
+            QThread::msleep(150);
+        }
     }
 }
 
@@ -281,7 +327,7 @@ void NetworkEngine::checkConnection()
 
 void NetworkEngine::sendCallByTcp(const QString &targetIp, int netType, int port) {
     if (m_users.isEmpty()) return;
-    QByteArray data = getCallData(netType);
+    QByteArray data = getCallData(netType, port, true);
     qDebug() << "@@@@@@@@@@@@@NetworkEngine::sendCall to" << targetIp << port;
     switch (netType)
     {
@@ -403,7 +449,8 @@ void NetworkEngine::parseIncomingSyncData(const QByteArray &data, const QString 
         callInfo.speakerLevel = obj["speaker_level"].toInt(50);
         bool wr = obj.contains("write");
         audioEngine->setWriteToFile(wr);
-        qDebug() << "@@@sound incomingCall from parse write=" << wr;
+        QString prot = obj["tcp"].toInt() ? "tcp" : "udp";
+        qDebug() << "@@@sound incomingCall from parse write=" << wr << "port=" << prot;
         incomingCall();
     }
     else if (type == "accept_call") {
@@ -529,7 +576,9 @@ void NetworkEngine::startAudioCall(const QString &name, int netType) {
         emit messageReceived("СИСТЕМА", "Ошибка: IP для " + name + " не найден в конфиге.");
         return;
     }
-    sendCallByTcp(targetIp, netType, port);
+    //    sendCallByTcp(targetIp, netType, port);
+        sendCallByTcp(targetIp, netType, 28501);
+        sendCallByTcp(targetIp, netType, 28000);
     if (callInfo.state == CallInfo::idle)
         return;
     QString s = QString("@@@ StartAudioCall %1 net=%2 %3").arg(name).arg(netType).arg(targetIp);
@@ -756,13 +805,25 @@ void NetworkEngine::setCallingState(CallInfo::State st)
     emit setCallState(st);
 }
 
-void NetworkEngine::ping()
+void NetworkEngine::discoveryPing()
 {
     QDateTime t = QDateTime::currentDateTime();
     lastPingTime = t.toSecsSinceEpoch();
     QString s = t.toString("hh:mm:ss");
     emit lastPing(s);
     emit serviceAlive(true);
+}
+
+void NetworkEngine::sendPings()
+{
+    QJsonObject obj;
+    obj["type"] = "local_tcp_ping";
+    //void NetworkEngine::sendDataByTcp(QByteArray data, const QString &targetIp, int port,
+    //                                  bool audioCall)
+    sendDataByTcp(jsonData(obj), "127.0.0.1", 28501);
+    obj["type"] = "local_udp_ping";
+    sendDataByUdp(jsonData(obj), "127.0.0");
+
 }
 #ifndef Q_OS_ANDROID
 void NetworkEngine::processDiscovery(const QString &name, const QJsonObject & obj)
@@ -792,6 +853,7 @@ void NetworkEngine::processDiscovery(const QString &name, const QJsonObject & ob
                     }
             nextj:;
             }
+            usersToConfig();
             saveConfig();
             return;
         }
@@ -812,7 +874,9 @@ void NetworkEngine::processDiscovery(const QString &name, const QJsonObject & ob
             }
     nextj1:;
     }
-ret: saveConfig();
+ret:
+    usersToConfig();
+    saveConfig();
 }
 #endif
 void NetworkEngine::sendMessage(const QString &targetPeer, const QString &text) {
@@ -870,7 +934,7 @@ void NetworkEngine::sendMessage(const QString &targetPeer, const QString &text) 
         }
     }
 }
-QByteArray NetworkEngine::getCallData(int netType)
+QByteArray NetworkEngine::getCallData(int netType, int port, bool tcp)
 {
     UserInfo me = m_users.at(0);
     QJsonObject obj;
@@ -882,7 +946,8 @@ QByteArray NetworkEngine::getCallData(int netType)
         obj["write"] = 1;
     obj["mic_level"] = audioEngine->getMicLevel();
     obj["speaker_level"] = audioEngine->getSpeakerLevel();
-
+    obj["port"] = port;
+    obj["tcp"] =  (int) tcp;
     QByteArray data = QJsonDocument(obj).toJson(QJsonDocument::Compact);
 
     return data;
@@ -1054,10 +1119,6 @@ void NetworkEngine::m_unixSendAlivePing() {
 //        qDebug() << "@@@ [NetworkEngine] Отправлен Unix-пинг: ALIVE";
     }
 }
-
-
-
-
 #endif
 void NetworkEngine::debugUsers(){
     qDebug() << "@@@du users=" << m_users.size() << "<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<";
@@ -1165,7 +1226,7 @@ void NetworkEngine::updateUsersList()
     //qDebug()<< "@@@updateUsersList";
     //usersModel->updateAllUsers(m_users);
     usersModel->setUsers(m_users);
-    ping();
+    discoveryPing();
 }
 
 void NetworkEngine::deleteLastCall()
@@ -1312,7 +1373,7 @@ bool NetworkEngine::bindSocketToWiFi1(QTcpSocket* socket, int netType)
 
     return bound;
 }
-bool NetworkEngine::bindSocketToWiFi(QTcpSocket* socket, int netType)
+bool NetworkEngine::bindSocketToWiFi(QAbstractSocket* socket, int netType)
 {
     return true;
 #ifdef Q_OS_ANDROID

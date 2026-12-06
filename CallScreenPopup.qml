@@ -301,7 +301,7 @@ Popup {
         // --- НИЖНЯЯ ЧАСТЬ: ТЁМНЫЙ ТРЁХПОЗИЦИОННЫЙ СЛАЙДЕР ---
         Item {
             id: sliderContainer
-            width: parent.width * 0.85
+            width: 320 //parent.width * 0.85
             height: 66
             anchors.bottom: parent.bottom
             anchors.bottomMargin: parent.height * 0.08

@@ -148,7 +148,6 @@ void requestIgnoreBatteryOptimizations()
 int main(int argc, char *argv[])
 {
     qDebug() << "@@@ main.cpp TeleLoc Started";
-    readJsonConfig();
 #ifdef WIN32
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
@@ -160,6 +159,7 @@ int main(int argc, char *argv[])
     qputenv("QSG_RHI_BACKEND", "opengl");
 
     QGuiApplication app(argc, argv);
+    readJsonConfig();
     QQuickStyle::setStyle("Basic");
 #ifdef Q_OS_ANDROID
     qDebug() << "@@@ TeleLoc started";
