@@ -213,22 +213,6 @@ void NetworkEngine::getConfig(bool readAll) {
     // qDebug() << "@@@ getConfig exit";
 
 }
-void NetworkEngine::usersToConfig() {
-    QJsonArray peersArr;
-    for (int i =0; i< m_users.count(); i++){
-        UserInfo& u = m_users[i];
-        QJsonObject uobj;
-        uobj["name"] = u.name;
-        uobj["android"] = u.android;
-        uobj["last_ping"] = u.lastPing;
-        QJsonArray ipArr;
-        for (int j =0; j< 3; j++)
-            ipArr.append(u.ip[j]);
-        uobj["ip"] = ipArr;
-        peersArr.append(uobj);
-    }
-    jsonConfig["peers"] = peersArr;
-}
 void NetworkEngine::sendDataByTcp(QByteArray data, const QString &targetIp, int port,
                                   bool audioCall)
 {
@@ -435,7 +419,7 @@ void NetworkEngine::parseIncomingSyncData(const QByteArray &data, const QString 
         if (callInfo.busy())
         {
             if (name != callInfo.name)
-                rejectBusy(obj["ip"].toString());
+                rejectBusy(name, obj["net_type"].toInt());
             return;
         }
         callInfo.netType = obj["net_type"].toInt();
@@ -698,19 +682,19 @@ QString configName()
 }
 void NetworkEngine::saveName(const QString &name, bool _developer) {
     m_users[0].name = name.trimmed();
-    //savePeersToConfig();
+    developer = _developer;
+    jsonConfig["developer"] = developer;
     qDebug()<< "@@@exc Try to save name 2" << name;
 #ifdef Q_OS_ANDROID
     m_users[0].name = name;
     QJsonObject obj;
     obj["type"] = "set_name";
     obj["name"] = name;
-    jsonConfig["developer"] = developer;
     saveConfig();
     sendCommandToTeleLocService(0, obj);
 //    qDebug()<< "@@@exc Try to save name 3" << name;
 #else
-    saveConfig();
+    savePeersToConfig();
 #endif
 
     emit peerListChanged();
@@ -742,14 +726,15 @@ void NetworkEngine::savePeersToConfig() {
     qDebug() << "@@@ 0000000000000000000000000000 savePeersToConfig 000000000000000000000000";
     // Сериализуем всех друзей из оперативной памяти в JSON-массив
     QJsonArray peersArray;
-    for (int i = 1; i < m_users.size(); ++i) {
+    for (int i = 0; i < m_users.size(); ++i) {
         QJsonObject peerObj;
         QJsonArray ipArray = peerObj["ip"].toArray();
         peerObj["name"] = m_users[i].name;
         for (int j =0; j<3; j++)
             ipArray.append(m_users[i].ip[j]);
         peerObj["ip"] = ipArray;
-        peerObj["lastPing"]=true; //m_users[i].isAlive;
+        peerObj["lastPing"]=m_users[i].android; //m_users[i].isAlive;
+        peerObj["android"]=m_users[i].lastPing;
         peersArray.append(peerObj);
     }
     jsonConfig["peers"] = peersArray;
@@ -789,14 +774,19 @@ void NetworkEngine::reject(const QString &ip)
 
 }
 
-void NetworkEngine::rejectBusy(const QString &ip)
+void NetworkEngine::rejectBusy(const QString &name, int netType)
 {
-    QJsonObject busyObj;
-    busyObj["type"] = "line_busy";
-    busyObj["name"] = m_users.at(0).name;
-    QByteArray busyData = QJsonDocument(busyObj).toJson(QJsonDocument::Compact);
-    qDebug() << "@@@tcp rejectBusy";
-    sendDataByTcp(QJsonDocument(busyObj).toJson(QJsonDocument::Compact), ip, 28000);
+    if (m_users.isEmpty()) return;
+    UserInfo me = m_users.at(0);
+    QJsonObject obj;
+    obj["type"] = "line_busy";
+    obj["name"] = me.name;
+    QString ip = getIpByName(name, netType);
+    QByteArray data = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+    if (ip.startsWith("::ffff:")) {
+        ip.remove("::ffff:");
+    }
+    sendDataByTcp(data, ip, 28000);
 }
 
 void NetworkEngine::setCallingState(CallInfo::State st)
@@ -853,8 +843,7 @@ void NetworkEngine::processDiscovery(const QString &name, const QJsonObject & ob
                     }
             nextj:;
             }
-            usersToConfig();
-            saveConfig();
+            savePeersToConfig();
             return;
         }
     UserInfo u;
@@ -875,8 +864,7 @@ void NetworkEngine::processDiscovery(const QString &name, const QJsonObject & ob
     nextj1:;
     }
 ret:
-    usersToConfig();
-    saveConfig();
+    savePeersToConfig();
 }
 #endif
 void NetworkEngine::sendMessage(const QString &targetPeer, const QString &text) {

@@ -164,7 +164,7 @@ private:
 
     bool pendingCall = false;
     void reject(const QString & ip);
-    void rejectBusy(const QString & ip);
+    void rejectBusy(const QString &targetPeerName, int netType);
     qint64 lastReadConfigTime = 0, lastPingTime = 0;
     void setCallingState(CallInfo::State);
     void discoveryPing();
@@ -205,7 +205,6 @@ private:
     void stopService();
     void startService();
     QGuiApplication *app;
-    void usersToConfig();
 
 };
 

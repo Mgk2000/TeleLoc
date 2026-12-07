@@ -682,7 +682,7 @@ void AudioWorker::onReadyReadUdp()
         recorderBuilder.setSharingMode(oboe::SharingMode::Shared);
 //        recorderBuilder.setSampleRate(44100);
         recorderBuilder.setSampleRate(isTablet ? 44100 : 16000);
-        recorderBuilder.setInputPreset(isTablet ? oboe::InputPreset::Unprocessed : oboe::InputPreset::VoiceCommunication);
+        recorderBuilder.setInputPreset(/*isTablet ? oboe::InputPreset::Unprocessed :*/ oboe::InputPreset::VoiceCommunication);
 
         recorderBuilder.setChannelCount(1);
         recorderBuilder.setFormat(oboe::AudioFormat::I16);
