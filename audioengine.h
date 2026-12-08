@@ -11,6 +11,9 @@
 #include <QTimer>
 #include <QMutex>
 #include <QQueue>
+#include <atomic>
+#include <array>
+#include <cstring>
 
 // Подключаем Oboe (только для Android)
 #ifdef Q_OS_ANDROID
@@ -27,6 +30,53 @@ extern int remoteMicLevel, remoteSpeakerLevel;
 extern int m_maxSpeakerLevel;
 extern int m_micLevel, m_speakerLevel;
 extern int globalSpeakerLevel;
+
+// ============================================================================
+// LOCK-FREE SPSC RING BUFFER (без мьютексов и аллокаций для Oboe Callbacks)
+// ============================================================================
+template <size_t Capacity>
+class SpscRingBuffer {
+public:
+    void clear() {
+        m_readIndex.store(0, std::memory_order_relaxed);
+        m_writeIndex.store(0, std::memory_order_relaxed);
+    }
+
+    size_t availableToRead() const {
+        return m_writeIndex.load(std::memory_order_acquire) -
+               m_readIndex.load(std::memory_order_relaxed);
+    }
+
+    size_t write(const int16_t *data, size_t count) {
+        size_t w = m_writeIndex.load(std::memory_order_relaxed);
+        size_t r = m_readIndex.load(std::memory_order_acquire);
+        size_t freeSpace = Capacity - (w - r);
+        if (count > freeSpace) count = freeSpace;
+        for (size_t i = 0; i < count; ++i) {
+            m_buffer[(w + i) % Capacity] = data[i];
+        }
+        m_writeIndex.store(w + count, std::memory_order_release);
+        return count;
+    }
+
+    size_t read(int16_t *dest, size_t count) {
+        size_t r = m_readIndex.load(std::memory_order_relaxed);
+        size_t w = m_writeIndex.load(std::memory_order_acquire);
+        size_t avail = w - r;
+        if (count > avail) count = avail;
+        for (size_t i = 0; i < count; ++i) {
+            dest[i] = m_buffer[(r + i) % Capacity];
+        }
+        m_readIndex.store(r + count, std::memory_order_release);
+        return count;
+    }
+
+private:
+    std::array<int16_t, Capacity> m_buffer{};
+    std::atomic<size_t> m_readIndex{0};
+    std::atomic<size_t> m_writeIndex{0};
+};
+
 // ============================================================================
 // WORKER: Вся тяжелая логика звука, Opus, UDP и Oboe Callbacks
 // ============================================================================
@@ -49,37 +99,34 @@ public:
     void setMute(bool mute);
     void setEchoTest(bool enable);
     void setAndroidVoipMode(bool enable, int audioSessionId = 0);
-    int speakerDataCount;
-    bool wasSound;
-    int getMicLevel() const {return m_micLevel;}
-    int getSpeakerLevel() const {return m_speakerLevel;}
-    void setMicLevel (int l)
+    int speakerDataCount = 0;
+    bool wasSound = false;
+    int getMicLevel() const { return m_micLevel; }
+    int getSpeakerLevel() const { return m_speakerLevel; }
+    void setMicLevel(int l)
     {
-        qDebug() << "@@@sound setNicLevel" << l;
-        m_micLevel = l;}
+        qDebug() << "@@@sound setMicLevel" << l;
+        m_micLevel = l;
+    }
     void setSpeakerLevel(int l);
     bool isRunning();
 
 #ifdef Q_OS_ANDROID
-    // --- Интерфейсы Oboe ---
-    // Вызывается в отдельном высокоприоритетном потоке Android, когда готовы данные микрофона или нужен буфер для динамика
+    // Вызывается в высокоприоритетном real-time потоке Android Audio
     oboe::DataCallbackResult onAudioReady(oboe::AudioStream *audioStream, void *audioData, int32_t numFrames) override;
-    // Вызывается, если отключили наушники, изменился аудио-тракт и т.д.
     void onErrorAfterClose(oboe::AudioStream *audioStream, oboe::Result error) override;
 #endif
-
 
 signals:
     void micVolumeMeasured(int volume);
     void speakerVolumeMeasured(int volume);
-
     void NotchChanged();
     void attSpeakerChanged(float);
-    //void soundSpinBox(int);
 private slots:
     void onReadyReadUdp();
-    // Избавляемся от QTimer и readyRead() для микрофона на Android, Oboe пушит данные сам через onAudioReady
-#if !defined(Q_OS_ANDROID)
+#if defined(Q_OS_ANDROID)
+    void processAndroidCapture();
+#else
     void onMicDataReady();
     void processPlayback();
 #endif
@@ -96,37 +143,29 @@ private:
     QString m_targetIp;
 
 #ifdef Q_OS_ANDROID
-    // Ссылки на потоки Oboe
     oboe::ManagedStream m_recordingStream;
     oboe::ManagedStream m_playbackStream;
     int32_t m_androidSessionId = 0;
-private:
-    // ... ваши существующие переменные (сокеты, файлы, Opus кодеки) ...
 
-    // Добавляем постоянные буферы и флаги на уровень класса
-    QByteArray m_localCaptureBuffer;
-    QByteArray m_localPlaybackBuffer;
-    QByteArray m_lastValidBackupFrame;
-    bool m_isPlaybackActive = false;
-
+    SpscRingBuffer<16384> m_captureRing;
+    SpscRingBuffer<16384> m_playbackRing;
+    QTimer *m_androidTxTimer = nullptr;
+    std::atomic<bool> m_jitterBuffering{true};
 #else
-    // Сохраняем Qt Multimedia для Windows/Linux сборок
     QAudioSource *m_audioSource = nullptr;
     QAudioSink *m_audioSink = nullptr;
     QIODevice *m_audioInputDevice = nullptr;
     QIODevice *m_audioOutputDevice = nullptr;
     QTimer *m_playbackTimer = nullptr;
 #endif
-private:
-    // Переменные для детектора свиста
-    int m_lastZeroCrossings = 0;   // Предыдущее количество пересечений нуля
-    int m_consecutiveGrowthFrames = 0; // Счетчик кадров непрерывного роста
-    int m_lastMaxAmplitude = 0;    // Предыдущая максимальная амплитуда
-    // Управление Notch-фильтром
-    float m_notchFreq = 0.0f;      // Текущая обнаруженная частота свиста
 
-    // Переменные истории для Notch-фильтра (2-й порядок требует 2 сэмпла истории)
+private:
+    int m_lastZeroCrossings = 0;
+    int m_consecutiveGrowthFrames = 0;
+    int m_lastMaxAmplitude = 0;
+    float m_notchFreq = 0.0f;
     float m_nz1 = 0.0f, m_nz2 = 0.0f;
+
     QQueue<QByteArray> m_jitterBuffer;
     QMutex m_bufferMutex;
     int m_minJitterPackets = 3;
@@ -200,8 +239,8 @@ signals:
     void initSpeakerLevel(int level);
     void stopWritingSound();
     void writeToFileChanged();
-    void remoteSetMicLevel(int);
-    void remoteSetSpeakerLevel(int);
+    void showMicLevel(int);
+    void showSpeakerLevel(int);
     void showAttenuator(int);
     void updateSpeakerTimer(const QString &stimer);
     void showLevels(int, int);
@@ -211,23 +250,21 @@ private:
 
     QThread m_workerThread;
     AudioWorker *m_worker = nullptr;
-    int noSoundCounter;
-    void saveLevels (){m_savedMicLevel = m_micLevel; m_savedSpeakerLevel = m_speakerLevel;}
-    void restoreLevels() {m_micLevel = m_savedMicLevel; m_speakerLevel = m_savedSpeakerLevel;}
+    int noSoundCounter = 0;
+    void saveLevels() { m_savedMicLevel = m_micLevel; m_savedSpeakerLevel = m_speakerLevel; }
+    void restoreLevels() { m_micLevel = m_savedMicLevel; m_speakerLevel = m_savedSpeakerLevel; }
     void saveConfigLevels(int mic, int speek);
 
     bool m_isEchoTestMode = false;
     QTimer speakerTimer;
-    int speakSecs;
+    int speakSecs = 0;
 private slots:
     void onSpeakerTick();
     void saveAttenuatedSpeakerLevel(float l);
 };
 
 void initAudioManager();
-
 int getSpeakerVolumePercentage(bool);
-//using namespace QNativeInterface;
 void setAndroidSystemMicMute(bool mute);
 void setSpeakerVolumePercentage(bool voice, int percentage, bool speakerphone);
 void playAndroidResSound(const QString &qrcPath, bool loop, bool isEarpiece);
@@ -238,3 +275,4 @@ void playRingBack();
 void playBusy();
 
 #endif // AUDIOENGINE_H
+

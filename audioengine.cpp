@@ -86,7 +86,7 @@ AudioEngine::~AudioEngine()
 
 void AudioEngine::startRecording(const QString &targetIp)
 {
-    //initConfigLevels();
+    setSpeakerPhone(isTablet);
     qWarning() << "@@@sound startRecording write=" << m_writeToFile << "speaker=" << m_speakerLevel;
     //saveAudio();
     qDebug() << "@@@sound Syatem audio saved";
@@ -158,7 +158,7 @@ void AudioEngine::setMicLevel(int level, bool save, bool sign)
     if (save)
         saveConfigLevels(level, getSpeakerLevel());
     if (sign)
-        emit remoteSetMicLevel(level);
+        emit showMicLevel(level);
 }
 
 void AudioEngine::toggleEchoTest()
@@ -501,42 +501,35 @@ void AudioWorker::onReadyReadUdp()
             continue;
         }
 
-        QByteArray pcmChunk;
-        int maxFrameSize = 960;
-        pcmChunk.resize(maxFrameSize * sizeof(short));
+        int16_t pcmBuf[960];
+        int decodedSamples = 0;
 
         if (m_opusDecoder) {
-            int decodedSamples = opus_decode(
+            decodedSamples = opus_decode(
                 reinterpret_cast<OpusDecoder*>(m_opusDecoder),
                 reinterpret_cast<const unsigned char*>(compressedChunk.constData()),
                 compressedChunk.size(),
-                reinterpret_cast<short*>(pcmChunk.data()),
-                maxFrameSize,
+                pcmBuf,
+                960,
                 0
                 );
-
-            if (decodedSamples > 0) {
-                pcmChunk.resize(decodedSamples * sizeof(short));
-                if (m_writeToFile) {
-                    openFiles();
-                    m_unixFileReceiverNet.write(pcmChunk);
-                    m_unixSizeReceiverNet += pcmChunk.size();
-                }
-            } else {
-                continue;
-            }
-        } else {
-            continue;
         }
 
-        int samplesCount = pcmChunk.size() / sizeof(short);
-        m_sampleCounter += samplesCount;
-        short *pcmPtr = reinterpret_cast<short*>(pcmChunk.data());
+        if (decodedSamples <= 0) continue;
 
-        // Замер пиковой громкости для шкалы интерфейса и накопление энергии сигнала
+        int bytesDecoded = decodedSamples * static_cast<int>(sizeof(int16_t));
+        if (m_writeToFile) {
+            openFiles();
+            m_unixFileReceiverNet.write(reinterpret_cast<const char*>(pcmBuf), bytesDecoded);
+            m_unixSizeReceiverNet += bytesDecoded;
+        }
+
+        m_sampleCounter += decodedSamples;
+
+        // Замер пиковой громкости и накопление энергии сигнала
         int maxAmp = 0;
-        for (int i = 0; i < samplesCount; ++i) {
-            int sample = pcmPtr[i];
+        for (int i = 0; i < decodedSamples; ++i) {
+            int sample = pcmBuf[i];
             if (sample < 0) sample = -sample;
             if (sample > maxAmp) maxAmp = sample;
             m_sumSample += sample;
@@ -548,27 +541,21 @@ void AudioWorker::onReadyReadUdp()
         int currentVolume = (maxAmp * 100) / 32767;
         emit speakerVolumeMeasured(currentVolume);
 
-        // Проверка энергетического лимита за секунду с 5-секундной паузой на затухание
+        // Проверка энергетического лимита с 5-секундной паузой на затухание
         if (m_preventWhistle && m_sampleCounter >= 16000) {
             if (m_cooldownSeconds > 0) {
                 m_cooldownSeconds--;
-                qDebug() << "@@@sound [DSP] Ждем затухания шума. Осталось секунд:" << m_cooldownSeconds
-                         << "Текущая сумма:" << m_yearlySampleSum;
-
                 if (m_yearlySampleSum <= m_whistleLimit) {
                     m_cooldownSeconds = 0;
                 }
             } else {
                 if (m_yearlySampleSum > m_whistleLimit) {
-                    qWarning() << "@@@sound [DSP] Перегрузка! Сумма:" << m_yearlySampleSum << "Снижаем громкость вдвое.";
-
+                    qWarning() << "@@@sound [DSP] Перегрузка! Сумма:" << m_yearlySampleSum << "Снижаем громкость.";
                     if (m_autoVolumeAttenuator * 0.9f < m_maxAttenuatorLimit) {
                         m_maxAttenuatorLimit = m_autoVolumeAttenuator * 0.9f;
                     }
-
                     m_autoVolumeAttenuator *= 0.5f;
                     if (m_autoVolumeAttenuator < 0.05f) m_autoVolumeAttenuator = 0.05f;
-
                     m_cooldownSeconds = 5;
                 } else {
                     emit attSpeakerChanged(m_speakerLevel * m_autoVolumeAttenuator);
@@ -580,24 +567,13 @@ void AudioWorker::onReadyReadUdp()
                     }
                 }
             }
-
             m_yearlySampleSum = 0;
-         //   m_sampleCounter = 0;
         }
 
-        // КИХ-фильтр сглаживания (мягкий срез высоких частот)
-        if (samplesCount > 2) {
-            QByteArray filterCopy = pcmChunk;
-            const short *srcPtr = reinterpret_cast<const short*>(filterCopy.constData());
-            for (int i = 1; i < samplesCount - 1; ++i) {
-                int smoothed = (static_cast<int>(srcPtr[i - 1]) +
-                                static_cast<int>(srcPtr[i]) +
-                                static_cast<int>(srcPtr[i + 1])) / 3;
-                pcmPtr[i] = static_cast<short>(smoothed);
-            }
-        }
+        // Непрерывный ФНЧ Баттерворта (срез 4500 Гц, сохраняет состояние между пакетами без щелчков)
+        applyFilters(pcmBuf, decodedSamples);
 
-        // Применение коэффициента авто-глушителя и дуплексного демпинга
+        // Применяем только ослабление (<= 1.0f), без искусственного буста 1.5x, вызывавшего клиппинг
         float finalFactor = 1.0f;
         if (m_preventWhistle) {
             finalFactor = m_autoVolumeAttenuator;
@@ -606,144 +582,163 @@ void AudioWorker::onReadyReadUdp()
             finalFactor *= 0.4f;
         }
 
-        if (finalFactor < 1.0f) {
-            for (int i = 0; i < samplesCount; ++i) {
-                int adjusted = static_cast<int>(pcmPtr[i] * finalFactor);
-                pcmPtr[i] = static_cast<short>(std::clamp(adjusted, -32768, 32767));
+        if (finalFactor < 0.999f) {
+            for (int i = 0; i < decodedSamples; ++i) {
+                int adjusted = static_cast<int>(pcmBuf[i] * finalFactor);
+                pcmBuf[i] = static_cast<int16_t>(std::clamp(adjusted, -32768, 32767));
             }
         }
 
         if (m_writeToFile) {
             openFiles();
-            m_unixFileReceiverOut.write(pcmChunk);
-            m_unixSizeReceiverOut += pcmChunk.size();
+            m_unixFileReceiverOut.write(reinterpret_cast<const char*>(pcmBuf), bytesDecoded);
+            m_unixSizeReceiverOut += bytesDecoded;
         }
 
-        // Отправляем кадр в джиттер-очередь для асинхронного чтения через onAudioReady
-        {
-            QMutexLocker locker(&m_bufferMutex);
-            m_jitterBuffer.enqueue(pcmChunk);
-            if (m_jitterBuffer.size() > 15) {
-                m_jitterBuffer.dequeue();
-            }
+#ifdef Q_OS_ANDROID
+        // Защита от накопления задержки при скачках Wi-Fi (держим буфер не длиннее 240 мс)
+        if (m_playbackRing.availableToRead() > 3840) {
+            int16_t dump[960];
+            m_playbackRing.read(dump, 960);
         }
-    }
-}
-
-    void AudioWorker::initAudio(const QString &targetIp)
-    {
-        m_targetIp = targetIp;
-
-        // Сбрасываем переменные энергетического детектора перед новым разговором
-        m_autoVolumeAttenuator = 1.0f;
-        m_maxAttenuatorLimit = 1.0f;
-        m_cooldownSeconds = 0;
-        m_yearlySampleSum = 0;
-        m_sampleCounter = 0;
-
-        if (!m_udpReceiver) {
-            m_udpReceiver = new QUdpSocket(this);
-            m_udpReceiver->bind(QHostAddress::AnyIPv4, 28002);
-            connect(m_udpReceiver, &QUdpSocket::readyRead, this, &AudioWorker::onReadyReadUdp);
-        }
-        if (!m_udpSender) {
-            m_udpSender = new QUdpSocket(this);
-        }
-
-        initOpus();
-
-#if defined(Q_OS_ANDROID)
-        qDebug() << "@@@ [Oboe] Начало инициализации аудиопотоков...";
-
-        // 1. Запускаем Foreground-сервис для защиты звука при погашенном экране
-        setAndroidCallForegroundService(true);
-
-        // 2. Переводим систему в режим связи ДО открытия потоков Oboe
-        setAndroidVoipMode(true, 0);
-
-        // Освобождаем старые потоки, если они остались
-        if (m_recordingStream) {
-            m_recordingStream->requestStop();
-            m_recordingStream->close();
-            m_recordingStream.reset();
-        }
-        if (m_playbackStream) {
-            m_playbackStream->requestStop();
-            m_playbackStream->close();
-            m_playbackStream.reset();
-        }
-
-        // ------------------------------------------------------------------------
-        // ШАГ 1: МИКРОФОН (Стабильный конфиг без SessionId::Allocate)
-        // ------------------------------------------------------------------------
-        oboe::AudioStreamBuilder recorderBuilder;
-        recorderBuilder.setDirection(oboe::Direction::Input);
-        recorderBuilder.setPerformanceMode(oboe::PerformanceMode::None);
-        recorderBuilder.setSharingMode(oboe::SharingMode::Shared);
-//        recorderBuilder.setSampleRate(44100);
-        recorderBuilder.setSampleRate(isTablet ? 44100 : 16000);
-        recorderBuilder.setInputPreset(/*isTablet ? oboe::InputPreset::Unprocessed :*/ oboe::InputPreset::VoiceCommunication);
-
-        recorderBuilder.setChannelCount(1);
-        recorderBuilder.setFormat(oboe::AudioFormat::I16);
-//        recorderBuilder.setInputPreset(oboe::InputPreset::Unprocessed);
-        recorderBuilder.setDataCallback(this);
-        recorderBuilder.setErrorCallback(this);
-
-        oboe::Result recResult = recorderBuilder.openManagedStream(m_recordingStream);
-        if (recResult != oboe::Result::OK || !m_recordingStream) {
-            qCritical() << "@@@ [Oboe] КРИТИЧЕСКАЯ ОШИБКА: Микрофон не открылся:" << oboe::convertToText(recResult);
-            return;
-        }
-
-        int32_t recBurstSize = m_recordingStream->getFramesPerBurst();
-        m_recordingStream->setBufferSizeInFrames(recBurstSize * 8);
-
-        // ------------------------------------------------------------------------
-        // ШАГ 2: ДИНАМИК (Shared + None для синхронного write() без FilterAudioStream)
-        // ------------------------------------------------------------------------
-        oboe::AudioStreamBuilder playbackBuilder;
-        playbackBuilder.setDirection(oboe::Direction::Output);
-        playbackBuilder.setPerformanceMode(oboe::PerformanceMode::None);
-        playbackBuilder.setSharingMode(oboe::SharingMode::Shared);
-        playbackBuilder.setSampleRate(16000);
-        playbackBuilder.setChannelCount(1);
-        playbackBuilder.setFormat(oboe::AudioFormat::I16);
-        playbackBuilder.setUsage(oboe::Usage::VoiceCommunication);
-        playbackBuilder.setContentType(oboe::ContentType::Speech);
-        playbackBuilder.setErrorCallback(this);
-playbackBuilder.setDataCallback(this);
-        oboe::Result playResult = playbackBuilder.openManagedStream(m_playbackStream);
-        if (playResult != oboe::Result::OK || !m_playbackStream) {
-            qCritical() << "@@@ [Oboe] КРИТИЧЕСКАЯ ОШИБКА: Динамик не открылся:" << oboe::convertToText(playResult);
-            return;
-        }
-
-        int32_t playBurstSize = m_playbackStream->getFramesPerBurst();
-        m_playbackStream->setBufferSizeInFrames(playBurstSize * 6);
-
-        qDebug() << "@@@ [Oboe] Инициализация потоков завершена успешно!";
-
+        m_playbackRing.write(pcmBuf, static_cast<size_t>(decodedSamples));
 #else
-        // НАСТРОЙКА QT MULTIMEDIA ДЛЯ ДЕСКТОПА
-        QAudioFormat format;
-        format.setSampleRate(16000);
-        format.setChannelCount(1);
-        format.setSampleFormat(QAudioFormat::Int16);
-
-        m_audioSink = new QAudioSink(QMediaDevices::defaultAudioOutput(), format, this);
-        m_audioSink->setVolume(static_cast<float>(m_speakerLevel) / 100.0f);
-        m_audioSink->setBufferSize(35280);
-
-        QAudioDevice voiceInputDevice = QMediaDevices::defaultAudioInput();
-        m_audioSource = new QAudioSource(voiceInputDevice, format, this);
-
-        if (!m_playbackTimer) {
-            m_playbackTimer = new QTimer(this);
-            connect(m_playbackTimer, &QTimer::timeout, this, &AudioWorker::processPlayback);
+        QMutexLocker locker(&m_bufferMutex);
+        m_jitterBuffer.enqueue(QByteArray(reinterpret_cast<const char*>(pcmBuf), bytesDecoded));
+        if (m_jitterBuffer.size() > 15) {
+            m_jitterBuffer.dequeue();
         }
 #endif
     }
+}
+
+void AudioWorker::initAudio(const QString &targetIp)
+{
+    m_targetIp = targetIp;
+
+    // Сбрасываем переменные энергетического детектора и состояния фильтров
+    m_autoVolumeAttenuator = 1.0f;
+    m_maxAttenuatorLimit = 1.0f;
+    m_cooldownSeconds = 0;
+    m_yearlySampleSum = 0;
+    m_sampleCounter = 0;
+    m_x1 = m_x2 = m_y1 = m_y2 = 0.0f;
+
+    if (!m_udpReceiver) {
+        m_udpReceiver = new QUdpSocket(this);
+        m_udpReceiver->bind(QHostAddress::AnyIPv4, 28002);
+        connect(m_udpReceiver, &QUdpSocket::readyRead, this, &AudioWorker::onReadyReadUdp);
+    }
+    if (!m_udpSender) {
+        m_udpSender = new QUdpSocket(this);
+    }
+
+    initOpus();
+
+#if defined(Q_OS_ANDROID)
+    qDebug() << "@@@ [Oboe] Начало инициализации аудиопотоков...";
+
+    setAndroidCallForegroundService(true);
+    setAndroidVoipMode(true, 0);
+
+    if (m_recordingStream) {
+        m_recordingStream->requestStop();
+        m_recordingStream->close();
+        m_recordingStream.reset();
+    }
+    if (m_playbackStream) {
+        m_playbackStream->requestStop();
+        m_playbackStream->close();
+        m_playbackStream.reset();
+    }
+
+    // Очищаем lock-free кольцевые буферы перед новым звонком
+    m_captureRing.clear();
+    m_playbackRing.clear();
+    m_jitterBuffering.store(true, std::memory_order_release);
+
+    // ------------------------------------------------------------------------
+    // ШАГ 1: МИКРОФОН (16 кГц — единая частота с динамиком и Opus, без алиасинга)
+    // ------------------------------------------------------------------------
+    oboe::AudioStreamBuilder recorderBuilder;
+    recorderBuilder.setDirection(oboe::Direction::Input);
+    recorderBuilder.setPerformanceMode(oboe::PerformanceMode::None);
+    recorderBuilder.setSharingMode(oboe::SharingMode::Shared);
+    recorderBuilder.setSampleRate(16000);
+    recorderBuilder.setChannelCount(1);
+    recorderBuilder.setFormat(oboe::AudioFormat::I16);
+    recorderBuilder.setInputPreset(oboe::InputPreset::VoiceCommunication);
+    recorderBuilder.setSessionId(oboe::SessionId::Allocate);
+    recorderBuilder.setDataCallback(this);
+    recorderBuilder.setErrorCallback(this);
+
+    oboe::Result recResult = recorderBuilder.openManagedStream(m_recordingStream);
+    if (recResult != oboe::Result::OK || !m_recordingStream) {
+        qCritical() << "@@@ [Oboe] КРИТИЧЕСКАЯ ОШИБКА: Микрофон не открылся:" << oboe::convertToText(recResult);
+        return;
+    }
+
+    int32_t recBurstSize = m_recordingStream->getFramesPerBurst();
+    m_recordingStream->setBufferSizeInFrames(recBurstSize * 8);
+
+    // Привязываем системный AcousticEchoCanceler к реальному sessionId микрофона
+    m_androidSessionId = m_recordingStream->getSessionId();
+    qDebug() << "@@@ [Oboe] Recording sessionId =" << m_androidSessionId;
+    if (m_androidSessionId > 0) {
+        setAndroidVoipMode(true, m_androidSessionId);
+    }
+
+    // ------------------------------------------------------------------------
+    // ШАГ 2: ДИНАМИК (16 кГц, Usage::VoiceCommunication)
+    // ------------------------------------------------------------------------
+    oboe::AudioStreamBuilder playbackBuilder;
+    playbackBuilder.setDirection(oboe::Direction::Output);
+    playbackBuilder.setPerformanceMode(oboe::PerformanceMode::None);
+    playbackBuilder.setSharingMode(oboe::SharingMode::Shared);
+    playbackBuilder.setSampleRate(16000);
+    playbackBuilder.setChannelCount(1);
+    playbackBuilder.setFormat(oboe::AudioFormat::I16);
+    playbackBuilder.setUsage(oboe::Usage::VoiceCommunication);
+    playbackBuilder.setContentType(oboe::ContentType::Speech);
+    playbackBuilder.setDataCallback(this);
+    playbackBuilder.setErrorCallback(this);
+
+    oboe::Result playResult = playbackBuilder.openManagedStream(m_playbackStream);
+    if (playResult != oboe::Result::OK || !m_playbackStream) {
+        qCritical() << "@@@ [Oboe] КРИТИЧЕСКАЯ ОШИБКА: Динамик не открылся:" << oboe::convertToText(playResult);
+        return;
+    }
+
+    int32_t playBurstSize = m_playbackStream->getFramesPerBurst();
+    m_playbackStream->setBufferSizeInFrames(playBurstSize * 6);
+
+    // Запускаем таймер кодирования Opus и отправки UDP строго в m_workerThread
+    if (!m_androidTxTimer) {
+        m_androidTxTimer = new QTimer(this);
+        connect(m_androidTxTimer, &QTimer::timeout, this, &AudioWorker::processAndroidCapture);
+    }
+    m_androidTxTimer->start(10);
+
+    qDebug() << "@@@ [Oboe] Инициализация потоков завершена успешно!";
+#else
+    QAudioFormat format;
+    format.setSampleRate(16000);
+    format.setChannelCount(1);
+    format.setSampleFormat(QAudioFormat::Int16);
+
+    m_audioSink = new QAudioSink(QMediaDevices::defaultAudioOutput(), format, this);
+    m_audioSink->setVolume(static_cast<float>(m_speakerLevel) / 100.0f);
+    m_audioSink->setBufferSize(35280);
+
+    QAudioDevice voiceInputDevice = QMediaDevices::defaultAudioInput();
+    m_audioSource = new QAudioSource(voiceInputDevice, format, this);
+
+    if (!m_playbackTimer) {
+        m_playbackTimer = new QTimer(this);
+        connect(m_playbackTimer, &QTimer::timeout, this, &AudioWorker::processPlayback);
+    }
+#endif
+}
 static void setAndroidCallForegroundService(bool start)
 {
 #ifdef Q_OS_ANDROID
@@ -833,7 +828,11 @@ void AudioWorker::stopAudio()
     qDebug() << "@@@ [Worker] Stopping audio engine and closing structures";
 
 #if defined(Q_OS_ANDROID)
-    // 1. Остановка Oboe потоков воспроизведения и записи
+    if (m_androidTxTimer) {
+        m_androidTxTimer->stop();
+        m_androidTxTimer->deleteLater();
+        m_androidTxTimer = nullptr;
+    }
     if (m_recordingStream) {
         m_recordingStream->requestStop();
         m_recordingStream->close();
@@ -844,15 +843,14 @@ void AudioWorker::stopAudio()
         m_playbackStream->close();
         m_playbackStream.reset();
     }
+    m_captureRing.clear();
+    m_playbackRing.clear();
 #else
-    // 1. Останавливаем таймер обработки буферов на Десктопе
     if (m_playbackTimer) {
         m_playbackTimer->stop();
         m_playbackTimer->deleteLater();
         m_playbackTimer = nullptr;
     }
-
-    // 2. Отключаем и уничтожаем микрофон на Десктопе
     if (m_audioInputDevice) {
         m_audioInputDevice->disconnect(this);
         m_audioInputDevice = nullptr;
@@ -862,8 +860,6 @@ void AudioWorker::stopAudio()
         m_audioSource->deleteLater();
         m_audioSource = nullptr;
     }
-
-    // 3. Останавливаем динамик на Десктопе
     if (m_audioSink) {
         m_audioSink->stop();
         m_audioSink->deleteLater();
@@ -872,13 +868,9 @@ void AudioWorker::stopAudio()
     m_audioOutputDevice = nullptr;
 #endif
 
-    // 4. Закрываем и сохраняем отладочные файлы (.wav)
     setWriteToFile(false);
-
-    // 5. Разрушаем кодеки Opus
     freeOpus();
 
-    // 6. Освобождаем сетевые сокеты
     if (m_udpReceiver) {
         m_udpReceiver->close();
         m_udpReceiver->deleteLater();
@@ -890,13 +882,11 @@ void AudioWorker::stopAudio()
         m_udpSender = nullptr;
     }
 
-    // Очищаем внутренние буферы
     {
         QMutexLocker locker(&m_bufferMutex);
         m_jitterBuffer.clear();
     }
 
-    // Переводим аудиосистему Android обратно в штатный режим (Normal)
     setAndroidVoipMode(false, 0);
     setAndroidCallForegroundService(false);
 }
@@ -908,131 +898,48 @@ void AudioWorker::stopAudio()
 #include <algorithm>
 #include <cmath>
 
+// ============================================================================
+// REAL-TIME КОЛЛБЭК OBOE: 0 АЛЛОКАЦИЙ, 0 МЬЮТЕКСОВ, 0 ВЫЗОВОВ QT
+// ============================================================================
 oboe::DataCallbackResult AudioWorker::onAudioReady(oboe::AudioStream *audioStream, void *audioData, int32_t numFrames)
 {
     if (!audioData || numFrames <= 0) {
         return oboe::DataCallbackResult::Continue;
     }
 
-    int bytesNeeded = numFrames * sizeof(short);
+    int16_t *samples = reinterpret_cast<int16_t*>(audioData);
 
-    // ------------------------------------------------------------------------
-    // ОБРАБОТКА ВВОДА: Микрофон (Ресемплинг + Усиление до Opus)
-    // ------------------------------------------------------------------------
+    // 1. ВВОД (Микрофон): просто складываем сэмплы 16 кГц в lock-free буфер
     if (audioStream->getDirection() == oboe::Direction::Input) {
-        if (m_isMuted) return oboe::DataCallbackResult::Continue;
-
-        QByteArray data16k;
-        float micGain = (static_cast<float>(m_micLevel) / 100.0f) * (isTablet ? 4.5f : 1.5f);
-
-        if (isTablet) {
-            const short *inputBuffer44k = reinterpret_cast<const short*>(audioData);
-            int samples16kCount = static_cast<int>(numFrames * 16000.0f / 44100.0f);
-            data16k.resize(samples16kCount * sizeof(short));
-            short *data16kPtr = reinterpret_cast<short*>(data16k.data());
-
-            for (int i = 0; i < samples16kCount; ++i) {
-                int srcIndex = static_cast<int>(i * 44100.0f / 16000.0f);
-                int rawSample = (srcIndex < numFrames) ? inputBuffer44k[srcIndex] : 0;
-                data16kPtr[i] = static_cast<short>(std::clamp(static_cast<int>(rawSample * micGain), -32768, 32767));
-            }
-        } else {
-            const short *inputBuffer16k = reinterpret_cast<const short*>(audioData);
-            data16k.resize(numFrames * sizeof(short));
-            short *data16kPtr = reinterpret_cast<short*>(data16k.data());
-
-            for (int i = 0; i < numFrames; ++i) {
-                data16kPtr[i] = static_cast<short>(std::clamp(static_cast<int>(inputBuffer16k[i] * micGain), -32768, 32767));
-            }
+        if (!m_isMuted) {
+            m_captureRing.write(samples, static_cast<size_t>(numFrames));
         }
-        // ... далее запись в файл и отправка в Opus без изменений ...
-//--------------------------------------------
-        if (m_writeToFile) {
-            openFiles();
-            m_unixFileSenderIn.write(data16k);
-            m_unixSizeSenderIn += data16k.size();
-            m_unixFileSenderNet.write(data16k);
-            m_unixSizeSenderNet += data16k.size();
-        }
-
-        static QByteArray micAccumulator;
-        micAccumulator.append(data16k);
-
-        while (micAccumulator.size() >= 640) {
-            QByteArray chunk = micAccumulator.left(640);
-            micAccumulator.remove(0, 640);
-
-            if (m_opusEncoder && m_udpSender && !m_targetIp.isEmpty()) {
-                QByteArray compressed;
-                compressed.resize(4000);
-
-                int compressedBytes = opus_encode(
-                    reinterpret_cast<OpusEncoder*>(m_opusEncoder),
-                    reinterpret_cast<const opus_int16*>(chunk.constData()),
-                    320,
-                    reinterpret_cast<unsigned char*>(compressed.data()),
-                    compressed.size()
-                    );
-
-                if (compressedBytes > 0) {
-                    compressed.resize(compressedBytes);
-                    m_udpSender->writeDatagram(compressed, QHostAddress(m_targetIp), 28002);
-                }
-            }
-        }
+        return oboe::DataCallbackResult::Continue;
     }
 
-    // ------------------------------------------------------------------------
-    // ПОТОК ДИНАМИКА: Чтение из джиттер-буфера (для работы нужен setDataCallback)
-    // ------------------------------------------------------------------------
+    // 2. ВЫВОД (Динамик): читаем готовые сэмплы из lock-free буфера
     if (audioStream->getDirection() == oboe::Direction::Output) {
-        short *outputBuffer = reinterpret_cast<short*>(audioData);
-        int samplesNeeded = numFrames;
+        const size_t needed = static_cast<size_t>(numFrames);
+        const size_t minStartSamples = 320 * 3; // 60 мс джиттер-буфер (3 пакета Opus)
 
-        static QByteArray staticPlaybackBuffer;
-        static bool isJitterBuffering = true;
-
-        {
-            QMutexLocker locker(&m_bufferMutex);
-            while (!m_jitterBuffer.isEmpty()) {
-                staticPlaybackBuffer.append(m_jitterBuffer.dequeue());
+        if (m_jitterBuffering.load(std::memory_order_acquire)) {
+            if (m_playbackRing.availableToRead() < minStartSamples) {
+                std::memset(samples, 0, needed * sizeof(int16_t));
+                return oboe::DataCallbackResult::Continue;
             }
+            m_jitterBuffering.store(false, std::memory_order_release);
         }
 
-        int bytesAvailable = staticPlaybackBuffer.size();
-        int samplesAvailable = bytesAvailable / sizeof(short);
-
-        if (isTablet) {
-            if (isJitterBuffering) {
-                if (samplesAvailable < samplesNeeded * 6) {
-                    memset(outputBuffer, 0, bytesNeeded);
-                    return oboe::DataCallbackResult::Continue;
-                }
-                isJitterBuffering = false;
-            }
-        }
-
-        if (samplesAvailable >= samplesNeeded) {
-            const short *framePtr = reinterpret_cast<const short*>(staticPlaybackBuffer.constData());
-            // Даём лёгкий буст 1.5x на выходе для уверенной громкости
-            float speakerFactor = (static_cast<float>(m_speakerLevel) / 100.0f) * 1.5f;
-
-            for (int i = 0; i < samplesNeeded; ++i) {
-                int outSample = static_cast<int>(framePtr[i] * speakerFactor);
-                outputBuffer[i] = static_cast<short>(std::clamp(outSample, -32768, 32767));
-            }
-
-            staticPlaybackBuffer.remove(0, bytesNeeded);
-        } else {
-            memset(outputBuffer, 0, bytesNeeded);
-            if (isTablet) {
-                isJitterBuffering = true;
-            }
+        size_t readCount = m_playbackRing.read(samples, needed);
+        if (readCount < needed) {
+            std::memset(samples + readCount, 0, (needed - readCount) * sizeof(int16_t));
+            m_jitterBuffering.store(true, std::memory_order_release);
         }
     }
 
     return oboe::DataCallbackResult::Continue;
 }
+
 void AudioWorker::onErrorAfterClose(oboe::AudioStream *audioStream, oboe::Result error)
 {
     Q_UNUSED(audioStream);
@@ -1245,7 +1152,9 @@ void AudioWorker::initOpus()
     int error = 0;
     m_opusEncoder = opus_encoder_create(16000, 1, OPUS_APPLICATION_VOIP, &error);
     if (error == OPUS_OK) {
-        opus_encoder_ctl(reinterpret_cast<OpusEncoder*>(m_opusEncoder), OPUS_SET_BITRATE(16000));
+        opus_encoder_ctl(reinterpret_cast<OpusEncoder*>(m_opusEncoder), OPUS_SET_BITRATE(24000));
+        opus_encoder_ctl(reinterpret_cast<OpusEncoder*>(m_opusEncoder), OPUS_SET_INBAND_FEC(1));
+        opus_encoder_ctl(reinterpret_cast<OpusEncoder*>(m_opusEncoder), OPUS_SET_PACKET_LOSS_PERC(10));
     }
     m_opusDecoder = opus_decoder_create(16000, 1, &error);
 }
@@ -1263,7 +1172,53 @@ void AudioWorker::freeOpus()
 }
 void AudioWorker::setMute(bool mute) { m_isMuted = mute; }
 void AudioWorker::setEchoTest(bool enable) { m_isEchoTestMode = enable; }
+// ============================================================================
+// ОБРАБОТКА ЗАХВАТА МИКРОФОНА В КОНТЕКСТЕ m_workerThread (ПО ТАЙМЕРУ 10 МС)
+// ============================================================================
+#ifdef Q_OS_ANDROID
+void AudioWorker::processAndroidCapture()
+{
+    int16_t frame[320]; // 20 мс при 16000 Гц
+    while (m_captureRing.availableToRead() >= 320) {
+        m_captureRing.read(frame, 320);
 
+        if (m_writeToFile) {
+            openFiles();
+            m_unixFileSenderIn.write(reinterpret_cast<const char*>(frame), sizeof(frame));
+            m_unixSizeSenderIn += sizeof(frame);
+        }
+
+        // Умеренное усиление без клиппинга (убрали 4.5x!)
+        float micGain = (static_cast<float>(m_micLevel) / 100.0f) ;
+        int maxAmp = 0;
+        for (int i = 0; i < 320; ++i) {
+            int s = static_cast<int>(frame[i] * micGain);
+            s = std::clamp(s, -32768, 32767);
+            frame[i] = static_cast<int16_t>(s);
+            int absS = s < 0 ? -s : s;
+            if (absS > maxAmp) maxAmp = absS;
+        }
+        emit micVolumeMeasured((maxAmp * 100) / 32767);
+
+        if (m_writeToFile) {
+            m_unixFileSenderNet.write(reinterpret_cast<const char*>(frame), sizeof(frame));
+            m_unixSizeSenderNet += sizeof(frame);
+        }
+
+        if (m_opusEncoder && m_udpSender && !m_targetIp.isEmpty()) {
+            unsigned char compressed[256];
+            int bytes = opus_encode(
+                reinterpret_cast<OpusEncoder*>(m_opusEncoder),
+                frame, 320, compressed, sizeof(compressed));
+            if (bytes > 0) {
+                m_udpSender->writeDatagram(
+                    reinterpret_cast<const char*>(compressed), bytes,
+                    QHostAddress(m_targetIp), 28002);
+            }
+        }
+    }
+}
+#endif
 void AudioEngine::setSpeakerLevel(int level, bool save, bool automatic) {
     if (level == 0)
         qCritical() << "@@@sound speak=00000000000000000000";
@@ -1283,7 +1238,7 @@ void AudioEngine::setSpeakerLevel(int level, bool save, bool automatic) {
 
     qDebug() << "@@@sound setSpeakerLevel" << level << m_maxSpeakerLevel << save << automatic;
     if (automatic)
-        emit remoteSetSpeakerLevel(level);
+        emit showSpeakerLevel(level);
     else m_maxNoWhistleLevel = level;
 }
 
@@ -1414,7 +1369,7 @@ void setSpeakerVolumePercentage(bool inCall, int percentage, bool speakerphone)
     int clampedPercent = std::clamp(percentage, 0, 100);
 
     if (inCall) {
-        audioManager.callMethod<void>("setMode", "(I)V", MODE_IN_COMMUNICATION);
+        //audioManager.callMethod<void>("setMode", "(I)V", MODE_IN_COMMUNICATION);
 
         // Современная маршрутизация на основной динамик (Android 12+)
         if (QNativeInterface::QAndroidApplication::sdkVersion() >= 31) {
@@ -1436,7 +1391,7 @@ void setSpeakerVolumePercentage(bool inCall, int percentage, bool speakerphone)
                 audioManager.callMethod<void>("clearCommunicationDevice", "()V");
             }
         }
-        audioManager.callMethod<void>("setSpeakerphoneOn", "(Z)V", static_cast<jboolean>(speakerphone));
+        //audioManager.callMethod<void>("setSpeakerphoneOn", "(Z)V", static_cast<jboolean>(speakerphone));
 
         // Привязываем таймер к qApp (главный поток), чтобы избежать ошибок QThread
         QTimer::singleShot(150, qApp, [clampedPercent, STREAM_VOICE]() {
@@ -1830,7 +1785,9 @@ void restoreAudio(){
 Q_INVOKABLE void AudioEngine::setSpeakerPhone(bool b) {
  //   useSpeakerPhone = b;
  //   setSpeakerVolumePercentage(true, m_speakerLevel, useSpeakerPhone);
-    int level =  b ? 200: 30;
- setSpeakerLevel(level, true, true);
+    int level =  b ? 80:25;
+    setSpeakerLevel(level, false, true);
+    level= b? 90 : 50;
+    setMicLevel(level , false, true);
     //emit initSpeakerLevel(level);
 }

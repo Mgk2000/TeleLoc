@@ -29,6 +29,7 @@ ApplicationWindow {
     property string callingColor: "#008800"
     property bool chatVisible: false
     property bool developer: netEngine.isDeveloper()
+    property string myip : netEngine.getMyIp()
     property string lastpingtime : "00:00:00"
     property bool servicealive : false
     property string tcppingtime : "00:00:00"
@@ -84,10 +85,7 @@ ApplicationWindow {
             else if (st === 1 || st === 2) callingColor = "#a3e2ab"
             else callingColor = "#ffb3b3"
         }
-        function onInitMicLevel(ml) { customCallScreen.micLevel = ml }
-        function onInitSpeakerLevel(sl) { customCallScreen.speakerLevel = sl }
-        function onAutoAcceptCall() { customCallScreen.open() }
-        function onLastPing(stime) {
+                              function onLastPing(stime) {
             lastpingtime = stime
         }
         function onServiceAlive(b) {
@@ -216,7 +214,7 @@ ApplicationWindow {
 
                             Text {
                                 //text: isAlive ? "В сети (Доступен p2p)" : "Не в сети"
-                                text: ipLocal + "  " + lastPing
+                                text: ipLocal + " - " + lastPing
                                 font.pixelSize: 13
                                 color: isAlive ? "#0fa958" : "#555555"
                                 Layout.fillWidth: true
@@ -277,7 +275,7 @@ ApplicationWindow {
                         }
                         contentItem: Text {
                             text: "⚙️"
-                            font.pixelSize: 22
+                            font.pixelSize: 26
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
@@ -288,11 +286,11 @@ ApplicationWindow {
                     }
                     TextField {
                         id : lastping
-                        width : 200
+                        width : 250
                         x: settingsButton.right
-                        text: lastpingtime + "  " + tcppingtime
+                        text: myip + " - " +lastpingtime + " - " + tcppingtime
                         color: "#00dd00"
-                        font.pixelSize: 22
+                        font.pixelSize: 14
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                         background: Rectangle {

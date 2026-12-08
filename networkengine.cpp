@@ -70,6 +70,7 @@ NetworkEngine::NetworkEngine(QGuiApplication * _app, QObject *parent)
     updateUsersTimer->start(10000);
     timer20.setInterval(20000);
     connect(&timer20, &QTimer::timeout, this, [this] () {
+        bindCppProcessToWiFi();
         QDateTime t = QDateTime::currentDateTime();
         qint64 tt = t.toSecsSinceEpoch();
         bool old = tt - lastPingTime > 15;
@@ -92,13 +93,15 @@ NetworkEngine::NetworkEngine(QGuiApplication * _app, QObject *parent)
     QObject::connect(app, &QGuiApplication::applicationStateChanged, [&](Qt::ApplicationState state) {
         if (state == Qt::ApplicationActive) {
             qWarning() << "@@@ QGuiApplication::applicationStateChanged";
-            // 1. Принудительно обновляем окно (против черного экрана)
+#ifdef Q_OS_ANDROID
+            // Перепривязываем C++ процесс к актуальному Wi-Fi Network после сна!
+            bindCppProcessToWiFi();
+#endif
             for (QWindow *window : app->allWindows()) {
                 if (auto *quickWin = qobject_cast<QQuickWindow *>(window)) {
                     quickWin->update();
                 }
             }
-            // 2. Читаем файл конфигурации на предмет активного входящего звонка!
             getConfig(true);
         }
     });
@@ -236,12 +239,18 @@ void NetworkEngine::sendDataByTcp(QByteArray data, const QString &targetIp, int 
         socket->flush();
         socket->disconnectFromHost();
     } else {
-        QString s(socket->errorString());
+        QString s;
+
+        s = (socket->errorString());
         qCritical() << "@@@call Ошибка вызова по TCP:" << s;
         qCritical() << "@@@call  state="<< socket->state() << "err=" << socket->error();
-        emit showTcpErr(s);
-        if (audioCall)
+        if (developer)
+            emit showTcpErr(s);
+
+        if (audioCall && callInfo.attempts >= maxCallAttempts)
         {
+                if (!developer)
+                    emit showTcpErr("Абонент недоступен");
                 playBusy();
         }
         socket->deleteLater();
@@ -551,6 +560,7 @@ void NetworkEngine::parseIncomingSyncData(const QByteArray &data, const QString 
 }
 void NetworkEngine::startAudioCall(const QString &name, int netType) {
     audioEngine->initConfigLevels();
+    callInfo.attempts = 0;
     qDebug() << "@@@ СЕТЬ C++: Вызов startAudioCall() для:" << name <<"netType=" << netType;
     setCallingState(CallInfo::outCalling);
     int port;
@@ -561,8 +571,10 @@ void NetworkEngine::startAudioCall(const QString &name, int netType) {
         return;
     }
     //    sendCallByTcp(targetIp, netType, port);
-        sendCallByTcp(targetIp, netType, 28501);
-        sendCallByTcp(targetIp, netType, 28000);
+    callInfo.attempts ++;
+    sendCallByTcp(targetIp, netType, 28501);
+    callInfo.attempts ++;
+    sendCallByTcp(targetIp, netType, 28000);
     if (callInfo.state == CallInfo::idle)
         return;
     QString s = QString("@@@ StartAudioCall %1 net=%2 %3").arg(name).arg(netType).arg(targetIp);
@@ -1261,6 +1273,13 @@ void NetworkEngine::masterStopRecording()
     obj["type"] = "stop_audio_recording";
     sendTCP(obj);
 }
+
+QString NetworkEngine::getMyIp()
+{
+    if (m_users.isEmpty())
+        return "";
+    else return m_users[0].ip[0];
+}
 bool NetworkEngine::isUserAndroid(const QString & name) const
 {
     for (int i = 1; i < m_users.count(); i++ )
@@ -1389,24 +1408,18 @@ bool NetworkEngine::bindSocketToWiFi(QAbstractSocket* socket, int netType)
     return false;
 #endif
 }
-#ifdef Q_OS_ANDROID
 void NetworkEngine::bindCppProcessToWiFi() {
-    qDebug() << "@@@ [C++] Запуск принудительного обхода VPN для C++ процесса...";
-
-    // 1. Получаем ConnectivityManager
+#ifdef Q_OS_ANDROID
     QJniObject context = QNativeInterface::QAndroidApplication::context();
+    if (!context.isValid()) return;
+
     QJniObject connManager = context.callObjectMethod(
         "getSystemService",
         "(Ljava/lang/String;)Ljava/lang/Object;",
         QJniObject::fromString("connectivity").object()
         );
+    if (!connManager.isValid()) return;
 
-    if (!connManager.isValid()) {
-        qWarning() << "!!! [C++] Не удалось получить ConnectivityManager";
-        return;
-    }
-
-    // 2. Получаем список всех активных сетей в системе
     QJniObject networks = connManager.callObjectMethod("getAllNetworks", "()[Landroid/net/Network;");
     if (!networks.isValid()) return;
 
@@ -1414,11 +1427,11 @@ void NetworkEngine::bindCppProcessToWiFi() {
     jobjectArray netArray = static_cast<jobjectArray>(networks.object());
     jsize length = env->GetArrayLength(netArray);
 
+    bool wifiFound = false;
     for (jsize i = 0; i < length; ++i) {
         jobject netObj = env->GetObjectArrayElement(netArray, i);
         QJniObject network(netObj);
 
-        // 3. Проверяем возможности каждой сети (нам нужен TRANSPORT_WIFI = 1)
         QJniObject caps = connManager.callObjectMethod(
             "getNetworkCapabilities",
             "(Landroid/net/Network;)Landroid/net/NetworkCapabilities;",
@@ -1426,23 +1439,28 @@ void NetworkEngine::bindCppProcessToWiFi() {
             );
 
         if (caps.isValid() && caps.callMethod<jboolean>("hasTransport", "(I)Z", 1 /* TRANSPORT_WIFI */)) {
-            // 4. Ура, нашли Wi-Fi сеть! Привязываем к ней весь C++ процесс
-            jboolean success = connManager.callMethod<jboolean>(
+            connManager.callMethod<jboolean>(
                 "bindProcessToNetwork",
                 "(Landroid/net/Network;)Z",
                 network.object()
                 );
-
-            if (success) {
-                qDebug() << "@@@ [C++] УСПЕХ! Весь C++ процесс успешно переключен на физический Wi-Fi в обход VPN.";
-            } else {
-                qWarning() << "!!! [C++] Попытка bindProcessToNetwork вернула false.";
-            }
+            wifiFound = true;
+            env->DeleteLocalRef(netObj);
             break;
         }
+        env->DeleteLocalRef(netObj);
     }
-}
+
+    // Если Wi-Fi временно пропал — снимаем привязку к мертвому Network, чтобы не блокировать 127.0.0.1
+    if (!wifiFound) {
+        connManager.callMethod<jboolean>(
+            "bindProcessToNetwork",
+            "(Landroid/net/Network;)Z",
+            nullptr
+            );
+    }
 #endif
+}
 void saveConfig()
 {
     QFile writeFile(configName());

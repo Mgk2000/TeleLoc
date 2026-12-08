@@ -57,13 +57,14 @@ Popup {
             callScreenPopup.liveSpeakerVolume = volume
         }
 
-        function onRemoteSetMicLevel(level){
-            console.log("@@@sound QML RemoteSetMicLevel ", level)
+        function onShowMicLevel(level){
+            console.log("@@@sound QML onShowMicLevel ", level)
             micLevel = level
+            micSpinBox.value = level
         }
 
-        function onRemoteSetSpeakerLevel(level){
-            console.log("@@@sound QML RemoteSpeakerLevel ", level)
+        function onShowSpeakerLevel(level){
+            console.log("@@@sound QML onShowSpeakerLevel ", level)
             speakerLevel = level
         }
         function onUpdateSpeakerTimer(s) {
@@ -266,7 +267,7 @@ Popup {
             onCheckedChanged: {
                 audioEngine.setSpeakerPhone(speakerbutton.checked)
                 console.log("@@@QML SpeakerPhone=", audioEngine.isSpeakerPhone(), speakerbutton.checked)
-                speakerSpinBox.value = speakerbutton.checked ? 200 : 30
+                speakerSpinBox.value = audioEngine.getSpeakerLevel
             }
         }
 

@@ -47,6 +47,7 @@ struct CallInfo {
     bool busy() const {
         return state != idle;
     }
+    int attempts;
 };
 void readJsonConfig();
 QString configName();
@@ -103,6 +104,7 @@ public:
     QByteArray getCallData(int netType, int port, bool tcp);
     Q_INVOKABLE void masterStartRecording();
     Q_INVOKABLE void masterStopRecording();
+    Q_INVOKABLE QString getMyIp();
 
     void sendTCP(const QJsonObject &obj);
     void setUsersModel(UsersModel* _model)
@@ -171,6 +173,8 @@ private:
 
     void sendPings();
     QTimer timer20;
+    int maxCallAttempts  = 2;
+    void bindCppProcessToWiFi();
 
 #ifdef Q_OS_ANDROID
     QLocalServer* m_unixServer = 0;
@@ -179,7 +183,6 @@ private:
     void unixSendAlivePing();
     bool firstAlive = true;
     void sendCommandToTeleLocService(int commandId, const QJsonObject & obj);
-    void bindCppProcessToWiFi();
 #else
     QTcpServer ringServer;
     QTcpSocket *ringSocket = 0;
