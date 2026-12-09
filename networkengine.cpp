@@ -217,20 +217,21 @@ void NetworkEngine::getConfig(bool readAll) {
 
 }
 void NetworkEngine::sendDataByTcp(QByteArray data, const QString &targetIp, int port,
-                                  bool audioCall)
+                                  bool audioCall,  bool warn)
 {
-    QTimer:: singleShot(100, this, [this, data, port, targetIp, audioCall] () {
+    QTimer:: singleShot(100, this, [this, data, port, targetIp, audioCall, warn] () {
     QTcpSocket *socket = new QTcpSocket();
     bindSocketToWiFi(socket, callInfo.netType);
 
     QObject::connect(socket, &QTcpSocket::disconnected, socket, &QTcpSocket::deleteLater);
     QObject::connect(socket, &QTcpSocket::errorOccurred, [&](QAbstractSocket::SocketError) {
-        qWarning() << "Ошибка сокета:" << socket->errorString();
+        qCritical() << "Ошибка сокета:" << socket->errorString();
     });
     socket->connectToHost(targetIp, port);
-    qWarning() << "@@@call SendDataTCP to" << targetIp << "port=" << port << "state=" << socket-> state();
-    qDebug() << "@@@call SendDataTCP" <<QString(data);
-
+    if (warn) {
+        qWarning() << "@@@call SendDataTCP to" << targetIp << "port=" << port << "state=" << socket-> state();
+        qDebug() << "@@@call SendDataTCP" <<QString(data);
+    }
     if (socket->waitForConnected(3000)) {
         // Форматируем данные так же, как их ждет Java-сервис
         // QString payload = QString("%1;%2").arg(callerName, callerIp);
@@ -306,7 +307,7 @@ void NetworkEngine::setRemoteSpeakerLevel(int level)
 void NetworkEngine::synchronizeConfig()
 {
     QString s ("{\"type\":\"synchronize_config\"}");
-    sendDataByTcp( s.toLocal8Bit(),"127.0.0.1", 28501 ) ;
+    sendDataByTcp( s.toLocal8Bit(),"127.0.0.1", 28501, false, false ) ;
 
 }
 
@@ -315,7 +316,7 @@ void NetworkEngine::checkConnection()
     QJsonObject obj;
     obj["type"] = "check_connection";
     QByteArray data= QJsonDocument(obj).toJson(QJsonDocument::Compact);
-    sendDataByTcp(data, callInfo.ip, 28000, true);
+    sendDataByTcp(data, callInfo.ip, 28000, true, true);
 }
 
 void NetworkEngine::sendCallByTcp(const QString &targetIp, int netType, int port) {
@@ -327,7 +328,7 @@ void NetworkEngine::sendCallByTcp(const QString &targetIp, int netType, int port
     case 2: port = 45454; break;
     default:;
     }
-    sendDataByTcp(data, targetIp, port, true);
+    sendDataByTcp(data, targetIp, port, true, true);
 }
 QString NetworkEngine::getIpByName(const QString &name, int netType, int* port)
 {
@@ -605,7 +606,7 @@ void NetworkEngine::acceptAudioCall(const QString &targetPeerName, int netType) 
         callInfo.ip.remove("::ffff:");
     }
 
-    sendDataByTcp(data, callInfo.ip, 28000);
+    sendDataByTcp(data, callInfo.ip, 28000, false, true);
 
     qDebug() << "@@@incomingCall accept ip=" << callInfo.ip;
     bool android = m_users[0].android && isUserAndroid(targetPeerName);
@@ -623,7 +624,7 @@ void NetworkEngine::sendTCP(const QJsonObject &obj)
     if (targetIp.startsWith("::ffff:")) {
         targetIp.remove("::ffff:");
     }
-    sendDataByTcp(QJsonDocument(obj).toJson(QJsonDocument::Compact),targetIp, 28000);
+    sendDataByTcp(QJsonDocument(obj).toJson(QJsonDocument::Compact),targetIp, 28000, false, true);
     return;
     QTcpSocket * tcpSocket = new QTcpSocket;
     QJsonDocument doc(obj);
@@ -664,7 +665,7 @@ void NetworkEngine::stopAudioCall(bool send) {
     if (callInfo.state == CallInfo::idle)
         return;
     if (send)
-        sendDataByTcp(data, targetIp, 28000);
+        sendDataByTcp(data, targetIp, 28000, false, true);
 /*    if (!targetIp.isEmpty() && tcpSocket) {
         tcpSocket->abort();
         qDebug() << "@@@tcp connect to 28000 3";
@@ -798,7 +799,7 @@ void NetworkEngine::rejectBusy(const QString &name, int netType)
     if (ip.startsWith("::ffff:")) {
         ip.remove("::ffff:");
     }
-    sendDataByTcp(data, ip, 28000);
+    sendDataByTcp(data, ip, 28000, false, true);
 }
 
 void NetworkEngine::setCallingState(CallInfo::State st)
@@ -822,7 +823,7 @@ void NetworkEngine::sendPings()
     obj["type"] = "local_tcp_ping";
     //void NetworkEngine::sendDataByTcp(QByteArray data, const QString &targetIp, int port,
     //                                  bool audioCall)
-    sendDataByTcp(jsonData(obj), "127.0.0.1", 28501);
+    sendDataByTcp(jsonData(obj), "127.0.0.1", 28501, false, false);
     obj["type"] = "local_udp_ping";
     sendDataByUdp(jsonData(obj), "127.0.0");
 
@@ -1313,7 +1314,7 @@ void NetworkEngine::sendCommandToTeleLocService(int commandId, const QJsonObject
     case 0: {
         QJsonDocument doc(obj);
         QByteArray data = doc.toJson(QJsonDocument::Compact);
-        sendDataByTcp(data,"127.0.0.1", 28501 ) ;
+        sendDataByTcp(data,"127.0.0.1", 28501, false, true ) ;
         break;}
     default:;
     }

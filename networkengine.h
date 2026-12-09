@@ -113,7 +113,7 @@ public:
     bool isUserAndroid(const QString &name) const;
     void autoAcceptCall();
     void closeCallDialog();
-    void sendDataByTcp( QByteArray data, const QString &targetIp, int port, bool closeAudio = false);
+    void sendDataByTcp( QByteArray data, const QString &targetIp, int port, bool audioCall = false, bool warn = true);
     void setRemoteMicLevel (int level);
     void setRemoteSpeakerLevel(int level);
     void synchronizeConfig();

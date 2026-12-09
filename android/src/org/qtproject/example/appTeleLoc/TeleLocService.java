@@ -347,7 +347,8 @@ private void excludeUserDups(int ind) {
                         byte[] finalData = baos.toByteArray();
                         if (finalData.length > 0) {
                             String message = new String(finalData, StandardCharsets.UTF_8);
-                            Log.w(TAG, "@@@tcp получено: " + message);
+                            if (message.indexOf("ping") == -1 && message.indexOf("synchronize") == -1)
+                                Log.w(TAG, "@@@tcp получено: " + message);
                             handleTcpMessage(message);
                         }
                     } catch (Exception clientEx) {
