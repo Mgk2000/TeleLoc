@@ -526,7 +526,6 @@ void AudioWorker::onReadyReadUdp()
 
         m_sampleCounter += decodedSamples;
 
-        // Замер пиковой громкости и накопление энергии сигнала
         int maxAmp = 0;
         for (int i = 0; i < decodedSamples; ++i) {
             int sample = pcmBuf[i];
@@ -541,7 +540,6 @@ void AudioWorker::onReadyReadUdp()
         int currentVolume = (maxAmp * 100) / 32767;
         emit speakerVolumeMeasured(currentVolume);
 
-        // Проверка энергетического лимита с 5-секундной паузой на затухание
         if (m_preventWhistle && m_sampleCounter >= 16000) {
             if (m_cooldownSeconds > 0) {
                 m_cooldownSeconds--;
@@ -570,10 +568,8 @@ void AudioWorker::onReadyReadUdp()
             m_yearlySampleSum = 0;
         }
 
-        // Непрерывный ФНЧ Баттерворта (срез 4500 Гц, сохраняет состояние между пакетами без щелчков)
         applyFilters(pcmBuf, decodedSamples);
 
-        // Применяем только ослабление (<= 1.0f), без искусственного буста 1.5x, вызывавшего клиппинг
         float finalFactor = 1.0f;
         if (m_preventWhistle) {
             finalFactor = m_autoVolumeAttenuator;
@@ -596,10 +592,15 @@ void AudioWorker::onReadyReadUdp()
         }
 
 #ifdef Q_OS_ANDROID
-        // Защита от накопления задержки при скачках Wi-Fi (держим буфер не длиннее 240 мс)
-        if (m_playbackRing.availableToRead() > 3840) {
-            int16_t dump[960];
-            m_playbackRing.read(dump, 960);
+        // Увеличиваем порог сброса до 400 мс (6400 сэмплов) и сглаживаем стык нового пакета
+        if (m_playbackRing.availableToRead() > 6400) {
+            int16_t dump[1600];
+            m_playbackRing.read(dump, 1600);
+            int fadeLen = std::min(decodedSamples, 32);
+            for (int i = 0; i < fadeLen; ++i) {
+                float gain = static_cast<float>(i) / static_cast<float>(fadeLen);
+                pcmBuf[i] = static_cast<int16_t>(pcmBuf[i] * gain);
+            }
         }
         m_playbackRing.write(pcmBuf, static_cast<size_t>(decodedSamples));
 #else
@@ -660,7 +661,6 @@ static void setAndroidCallForegroundService(bool start)
 }
 void AudioWorker::initAudio(const QString &targetIp)
 {
-    // Гарантируем чистую остановку, если предыдущий вызов не был закрыт корректно
     if (m_recordingStream || m_playbackStream) {
         stopAudio();
     }
@@ -668,7 +668,6 @@ void AudioWorker::initAudio(const QString &targetIp)
     m_targetIp = targetIp;
     lastUdpReceive = QDateTime::currentMSecsSinceEpoch();
 
-    // Сбрасываем переменные энергетического детектора и состояния фильтров
     m_autoVolumeAttenuator = 1.0f;
     m_maxAttenuatorLimit = 1.0f;
     m_cooldownSeconds = 0;
@@ -706,19 +705,19 @@ void AudioWorker::initAudio(const QString &targetIp)
     setAndroidCallForegroundService(true);
     setAndroidVoipMode(true, 0);
 
-    // Очищаем lock-free кольцевые буферы перед новым звонком
     m_captureRing.clear();
     m_playbackRing.clear();
     m_jitterBuffering.store(true, std::memory_order_release);
 
     // ------------------------------------------------------------------------
-    // ШАГ 1: МИКРОФОН (16 кГц — единая частота с динамиком и Opus)
+    // ШАГ 1: МИКРОФОН (16 кГц)
     // ------------------------------------------------------------------------
     oboe::AudioStreamBuilder recorderBuilder;
     recorderBuilder.setDirection(oboe::Direction::Input);
     recorderBuilder.setPerformanceMode(oboe::PerformanceMode::None);
     recorderBuilder.setSharingMode(oboe::SharingMode::Shared);
     recorderBuilder.setSampleRate(16000);
+    recorderBuilder.setSampleRateConversionQuality(oboe::SampleRateConversionQuality::Medium);
     recorderBuilder.setChannelCount(1);
     recorderBuilder.setFormat(oboe::AudioFormat::I16);
     recorderBuilder.setInputPreset(oboe::InputPreset::VoiceCommunication);
@@ -735,7 +734,6 @@ void AudioWorker::initAudio(const QString &targetIp)
     int32_t recBurstSize = m_recordingStream->getFramesPerBurst();
     m_recordingStream->setBufferSizeInFrames(recBurstSize * 8);
 
-    // Привязываем системный AcousticEchoCanceler к реальному sessionId микрофона
     m_androidSessionId = m_recordingStream->getSessionId();
     qDebug() << "@@@ [Oboe] Recording sessionId =" << m_androidSessionId;
     if (m_androidSessionId > 0) {
@@ -743,17 +741,19 @@ void AudioWorker::initAudio(const QString &targetIp)
     }
 
     // ------------------------------------------------------------------------
-    // ШАГ 2: ДИНАМИК (16 кГц, Usage::VoiceCommunication)
+    // ШАГ 2: ДИНАМИК (16 кГц)
     // ------------------------------------------------------------------------
     oboe::AudioStreamBuilder playbackBuilder;
     playbackBuilder.setDirection(oboe::Direction::Output);
     playbackBuilder.setPerformanceMode(oboe::PerformanceMode::None);
     playbackBuilder.setSharingMode(oboe::SharingMode::Shared);
     playbackBuilder.setSampleRate(16000);
+    playbackBuilder.setSampleRateConversionQuality(oboe::SampleRateConversionQuality::Medium);
     playbackBuilder.setChannelCount(1);
     playbackBuilder.setFormat(oboe::AudioFormat::I16);
     playbackBuilder.setUsage(oboe::Usage::VoiceCommunication);
     playbackBuilder.setContentType(oboe::ContentType::Speech);
+    playbackBuilder.setSessionId(oboe::SessionId::Allocate);
     playbackBuilder.setDataCallback(this);
     playbackBuilder.setErrorCallback(this);
 
@@ -766,7 +766,6 @@ void AudioWorker::initAudio(const QString &targetIp)
     int32_t playBurstSize = m_playbackStream->getFramesPerBurst();
     m_playbackStream->setBufferSizeInFrames(playBurstSize * 6);
 
-    // Запускаем таймер кодирования Opus и отправки UDP строго в m_workerThread
     if (!m_androidTxTimer) {
         m_androidTxTimer = new QTimer(this);
         connect(m_androidTxTimer, &QTimer::timeout, this, &AudioWorker::processAndroidCapture);
@@ -930,7 +929,7 @@ oboe::DataCallbackResult AudioWorker::onAudioReady(oboe::AudioStream *audioStrea
 
     int16_t *samples = reinterpret_cast<int16_t*>(audioData);
 
-    // 1. ВВОД (Микрофон): просто складываем сэмплы 16 кГц в lock-free буфер
+    // 1. ВВОД (Микрофон)
     if (audioStream->getDirection() == oboe::Direction::Input) {
         if (!m_isMuted) {
             m_captureRing.write(samples, static_cast<size_t>(numFrames));
@@ -938,23 +937,46 @@ oboe::DataCallbackResult AudioWorker::onAudioReady(oboe::AudioStream *audioStrea
         return oboe::DataCallbackResult::Continue;
     }
 
-    // 2. ВЫВОД (Динамик): читаем готовые сэмплы из lock-free буфера
+    // 2. ВЫВОД (Динамик) с анти-щелчковым сглаживанием (Fade-in / Fade-out)
     if (audioStream->getDirection() == oboe::Direction::Output) {
         const size_t needed = static_cast<size_t>(numFrames);
-        const size_t minStartSamples = 320 * 3; // 60 мс джиттер-буфер (3 пакета Opus)
+        const size_t minStartSamples = 320 * 2; // 40 мс буфер старта (2 пакета Opus)
+        static bool s_needFadeIn = true;
 
         if (m_jitterBuffering.load(std::memory_order_acquire)) {
             if (m_playbackRing.availableToRead() < minStartSamples) {
                 std::memset(samples, 0, needed * sizeof(int16_t));
+                s_needFadeIn = true;
                 return oboe::DataCallbackResult::Continue;
             }
             m_jitterBuffering.store(false, std::memory_order_release);
         }
 
         size_t readCount = m_playbackRing.read(samples, needed);
+
+        // Плавный вход (Fade-in) после тишины, чтобы убрать ступеньку 0 -> сигнал
+        if (s_needFadeIn && readCount > 0) {
+            size_t fadeLen = std::min<size_t>(readCount, 32); // 2 мс
+            for (size_t i = 0; i < fadeLen; ++i) {
+                float gain = static_cast<float>(i) / static_cast<float>(fadeLen);
+                samples[i] = static_cast<int16_t>(samples[i] * gain);
+            }
+            s_needFadeIn = false;
+        }
+
+        // Если данных не хватило (underrun) — плавно уводим хвост в ноль (Fade-out)
         if (readCount < needed) {
+            if (readCount > 0) {
+                size_t fadeLen = std::min<size_t>(readCount, 32);
+                size_t startFade = readCount - fadeLen;
+                for (size_t i = 0; i < fadeLen; ++i) {
+                    float gain = 1.0f - (static_cast<float>(i + 1) / static_cast<float>(fadeLen));
+                    samples[startFade + i] = static_cast<int16_t>(samples[startFade + i] * gain);
+                }
+            }
             std::memset(samples + readCount, 0, (needed - readCount) * sizeof(int16_t));
             m_jitterBuffering.store(true, std::memory_order_release);
+            s_needFadeIn = true;
         }
     }
 
