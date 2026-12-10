@@ -36,6 +36,7 @@ QJniObject audioManager;
 jint maxSpeakVolume, maxMusicVolume;
 jint VOICE_STREAM_TYPE, MUSIC_STREAM_TYPE, RING_STREAM_TYPE;
 static void setAndroidSpeakerRoute(QJniObject &audioManager, bool useLoudspeaker);
+bool filter1 = false;
 #endif
 // Переменные вашего энергетического детектора
 long long m_yearlySampleSum = 0;    // Накопленная сумма модулей сэмплов за секунду
@@ -567,8 +568,10 @@ void AudioWorker::onReadyReadUdp()
             }
             m_yearlySampleSum = 0;
         }
-
-        applyFilters(pcmBuf, decodedSamples);
+        if (filter1)
+            applyFilters(pcmBuf, decodedSamples);
+        else
+            applyFilters1(pcmBuf, decodedSamples);
 
         float finalFactor = 1.0f;
         if (m_preventWhistle) {
@@ -721,6 +724,7 @@ void AudioWorker::initAudio(const QString &targetIp)
     recorderBuilder.setChannelCount(1);
     recorderBuilder.setFormat(oboe::AudioFormat::I16);
     recorderBuilder.setInputPreset(oboe::InputPreset::VoiceCommunication);
+    //recorderBuilder.setInputPreset(oboe::InputPreset::VoiceRecognition);
     recorderBuilder.setSessionId(oboe::SessionId::Allocate);
     recorderBuilder.setDataCallback(this);
     recorderBuilder.setErrorCallback(this);
@@ -1172,6 +1176,43 @@ void AudioWorker::writeWavHeader(QFile &file, int dataSize)
 
 void AudioWorker::applyFilters(short *samples, int count)
 {
+    // Коэффициенты фильтра Баттерворта 2-го порядка (16000 Гц, срез 4500 Гц)
+    const float b0 = 0.4034f;
+    const float b1 = 0.8068f;
+    const float b2 = 0.4034f;
+    const float a1 = -0.1349f;
+    const float a2 = 0.4785f;
+
+    // Оставляем запас по уровню (-3 дБ = 0.707f), чтобы системный буст Android
+    // в режиме VoiceCommunication не загонял динамик в перегрузку и дребезг
+    const float headroomGain = 0.70f;
+    const float softThreshold = 22000.0f;
+    const float maxCeiling = 30000.0f;
+
+    for (int i = 0; i < count; ++i) {
+        float x0 = static_cast<float>(samples[i]) * headroomGain;
+        float y0 = (b0 * x0) + (b1 * m_x1) + (b2 * m_x2) - (a1 * m_y1) - (a2 * m_y2);
+
+        m_x2 = m_x1;
+        m_x1 = x0;
+        m_y2 = m_y1;
+        m_y1 = y0;
+
+        // Мягкий лимитер (Soft-Knee) вместо жесткого обрезания пиков:
+        // плавно сжимает пики выше 22000 до 30000 без образования «ступенек»
+        float absY = std::abs(y0);
+        if (absY > softThreshold) {
+            float excess = absY - softThreshold;
+            float range = maxCeiling - softThreshold;
+            float compressed = softThreshold + range * (excess / (excess + range));
+            y0 = (y0 >= 0.0f) ? compressed : -compressed;
+        }
+
+        samples[i] = static_cast<short>(std::clamp(y0, -32767.0f, 32767.0f));
+    }
+}
+void AudioWorker::applyFilters1(short *samples, int count)
+{
     // Коэффициенты фильтра Баттерворта 2-го порядка
     // Частота дискретизации = 16000 Гц, частота среза = 4500 Гц
     const float b0 = 0.4034f;
@@ -1196,7 +1237,6 @@ void AudioWorker::applyFilters(short *samples, int count)
         samples[i] = static_cast<short>(y0);
     }
 }
-
 void AudioWorker::initOpus()
 {
     int error = 0;
@@ -1842,4 +1882,9 @@ Q_INVOKABLE void AudioEngine::setSpeakerPhone(bool b) {
     level= b? 90 : 50;
     setMicLevel(level , false, true);
     //emit initSpeakerLevel(level);
+}
+
+void AudioEngine::setFilter1(bool b)
+{
+    filter1 = b;
 }

@@ -511,7 +511,7 @@ Popup {
             Layout.preferredWidth: 60
             Layout.preferredHeight: 60
             checkable: true
-            checked: true
+            checked: false;
             background: Rectangle {
                 color: noisesuppreessbutton.checked ? "#770000" : "#cccccc"
                 border.color: noisesuppreessbutton.checked ? "#bb0000" : "#224466"
@@ -528,7 +528,8 @@ Popup {
                 console.log("@@@sound QML NoiseSuppress=", checked)
                 //audioEngine.setNoiseSuppress(checked)
                 //audioEngine.setNoiseSuppress(checked)
-                netEngine.stopRemoteService();
+                //netEngine.stopRemoteService();
+                audioEngine.setFilter1(checked)
             }
 
         }

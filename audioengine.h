@@ -187,6 +187,7 @@ private:
 
     float m_x1 = 0.0f, m_x2 = 0.0f;
     float m_y1 = 0.0f, m_y2 = 0.0f;
+    void applyFilters1(short *samples, int count);
 };
 
 // ============================================================================
@@ -228,6 +229,7 @@ public:
     Q_INVOKABLE void setPreventWhistle(bool bn);
     Q_INVOKABLE bool isSpeakerPhone();
     Q_INVOKABLE void setSpeakerPhone(bool b);
+    Q_INVOKABLE void setFilter1 (bool b);
     void sendLevels();
     void updateRemoteLevels(int, int);
     void requestRemoteLevels();
