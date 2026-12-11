@@ -21,7 +21,7 @@ public class TeleLocActivity extends QtActivity {
     };
     @Override
     public void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
+        super.onCreate(null);
         Log.d(TAG, "@@@ [Java Activity] Главное окно запущенно. Стартуем службу связи...");
         // ЖЕЛЕЗНЫЙ ЗАПРЕТ: Заставляем окно Android всегда держать экран включенным!
                 // Этот флаг намертво блокирует датчик приближения (уха) и не даёт экрану тухнуть,

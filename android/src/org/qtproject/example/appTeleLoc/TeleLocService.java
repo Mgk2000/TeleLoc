@@ -502,11 +502,15 @@ private void startUdpReceiver() {
                                 if (!pName.isEmpty() && !pIp.isEmpty()) {
                                     updatePeer(pName, pIp, android);
                                 }
-                            } else if ("incoming_call1".equals(stype)) {
-                                saveCall(obj);
-                                triggerFullScreenCall(message);
-                            }
-                        } catch (Exception parseEx) {
+                            } else if ("incoming_call".equals(stype) || "incoming_call1".equals(stype)) {
+                                long now = System.currentTimeMillis();
+                                if (!pName.equals(lastHandledCaller) || (now - lastCallTime) > 2000) {
+                                    lastHandledCaller = pName;
+                                    saveCall(obj);
+                                    triggerFullScreenCall(message);
+                                    sendToCpp(1, message);
+                                }
+                            }                        } catch (Exception parseEx) {
                             Log.e(TAG, "Ошибка UDP JSON: " + parseEx.getMessage());
                         }
                     }
@@ -677,6 +681,10 @@ public void triggerFullScreenCall(String callStr) {
             public void onAvailable(Network network) {
                 super.onAvailable(network);
                 try {
+                    if (serverSocket != null && !serverSocket.isClosed()) {
+                        serverSocket.close();
+                    }
+
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         connectivityManager.bindProcessToNetwork(network);
                     }
