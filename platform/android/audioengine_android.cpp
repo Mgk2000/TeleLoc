@@ -289,20 +289,46 @@ void AudioWorker::setAndroidVoipMode(bool enable, int audioSessionId)
                     "getAvailableCommunicationDevices", "()Ljava/util/List;");
                 if (devicesList.isValid()) {
                     jint count = devicesList.callMethod<jint>("size", "()I");
+                    QJniObject speakerDev;
+                    QJniObject headsetDev;
+
                     for (jint i = 0; i < count; ++i) {
                         QJniObject deviceInfo = devicesList.callObjectMethod("get", "(I)Ljava/lang/Object;", i);
-                        if (deviceInfo.isValid() && deviceInfo.callMethod<jint>("getType", "()I") == 2) {
-                            localAudioManager.callMethod<jboolean>(
-                                "setCommunicationDevice", "(Landroid/media/AudioDeviceInfo;)Z", deviceInfo.object());
-                            break;
+                        if (!deviceInfo.isValid()) continue;
+
+                        jint type = deviceInfo.callMethod<jint>("getType", "()I");
+                        // 3 = WIRED_HEADSET, 4 = WIRED_HEADPHONES, 7 = BLUETOOTH_SCO, 22 = USB_HEADSET, 26 = BLE_HEADSET
+                        if (type == 3 || type == 4 || type == 7 || type == 22 || type == 26) {
+                            headsetDev = deviceInfo;
+                            break; // Наушники/гарнитура в приоритете!
                         }
+                        // 2 = TYPE_BUILTIN_SPEAKER (основной громкий динамик)
+                        if (type == 2) {
+                            speakerDev = deviceInfo;
+                        }
+                    }
+
+                    if (headsetDev.isValid()) {
+                        localAudioManager.callMethod<jboolean>(
+                            "setCommunicationDevice", "(Landroid/media/AudioDeviceInfo;)Z", headsetDev.object());
+                        localAudioManager.callMethod<void>("setSpeakerphoneOn", "(Z)V", static_cast<jboolean>(false));
+                    } else if (speakerDev.isValid()) {
+                        localAudioManager.callMethod<jboolean>(
+                            "setCommunicationDevice", "(Landroid/media/AudioDeviceInfo;)Z", speakerDev.object());
+                        localAudioManager.callMethod<void>("setSpeakerphoneOn", "(Z)V", static_cast<jboolean>(true));
                     }
                 }
             } else {
                 localAudioManager.callMethod<void>("clearCommunicationDevice", "()V");
+                localAudioManager.callMethod<void>("setSpeakerphoneOn", "(Z)V", static_cast<jboolean>(false));
             }
+        } else {
+            // Для Android < 12 проверяем isWiredHeadsetOn() / isBluetoothScoOn()
+            jboolean wired = localAudioManager.callMethod<jboolean>("isWiredHeadsetOn", "()Z");
+            jboolean bt = localAudioManager.callMethod<jboolean>("isBluetoothScoOn", "()Z");
+            bool useSpeaker = enable && !wired && !bt;
+            localAudioManager.callMethod<void>("setSpeakerphoneOn", "(Z)V", static_cast<jboolean>(useSpeaker));
         }
-        localAudioManager.callMethod<void>("setSpeakerphoneOn", "(Z)V", static_cast<jboolean>(enable));
     }
 
     if (enable && audioSessionId > 0) {
