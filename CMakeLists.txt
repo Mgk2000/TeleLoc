@@ -60,14 +60,12 @@ if(ANDROID)
         platform/android/networkengine_android.cpp
         platform/android/audioengine_android.cpp
     )
-    set(PLATFORM_MAIN_QML qml/android/Main.qml)
 else()
     set(PLATFORM_SOURCES
         platform/desktop/main_desktop.cpp
         platform/desktop/networkengine_desktop.cpp
         platform/desktop/audioengine_desktop.cpp
     )
-    set(PLATFORM_MAIN_QML qml/desktop/Main.qml)
 endif()
 
 qt_add_executable(appTeleLoc
@@ -79,23 +77,16 @@ set_target_properties(appTeleLoc PROPERTIES
     QT_QML_LINT_ARGUMENTS "--quiet"
 )
 
-# Чтобы Main.qml всегда грузился как qrc:/qt/qml/TeleLoc/Main.qml независимо от папки
-set_source_files_properties(${PLATFORM_MAIN_QML} PROPERTIES
-    QT_RESOURCE_ALIAS Main.qml
-)
-set_source_files_properties(
-    qml/common/CallScreenPopup.qml
-    qml/common/SpinButton.qml
-    qml/common/GreenSpinBox.qml
-    PROPERTIES QT_RESOURCE_ALIAS ""
-)
-
+set_source_files_properties(qml/common/Main.qml PROPERTIES QT_RESOURCE_ALIAS Main.qml)
+set_source_files_properties(qml/common/CallScreenPopup.qml PROPERTIES QT_RESOURCE_ALIAS CallScreenPopup.qml)
+set_source_files_properties(qml/common/SpinButton.qml PROPERTIES QT_RESOURCE_ALIAS SpinButton.qml)
+set_source_files_properties(qml/common/GreenSpinBox.qml PROPERTIES QT_RESOURCE_ALIAS GreenSpinBox.qml)
 qt_add_qml_module(appTeleLoc
     URI TeleLoc
     VERSION 1.0
     RESOURCE_PREFIX /qt/qml
     QML_FILES
-        ${PLATFORM_MAIN_QML}
+        qml/common/Main.qml
         qml/common/CallScreenPopup.qml
         qml/common/SpinButton.qml
         qml/common/GreenSpinBox.qml
