@@ -121,7 +121,9 @@ int main(int argc, char *argv[])
     QStringList permissions = {
         "android.permission.RECORD_AUDIO",
         "android.permission.POST_NOTIFICATIONS",
-        "android.permission.FOREGROUND_SERVICE"
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.NEARBY_WIFI_DEVICES"
     };
     for (const QString &permission : permissions) {
         QtAndroidPrivate::requestPermission(permission);

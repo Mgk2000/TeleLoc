@@ -48,6 +48,9 @@
         android:name="android.permission.NEARBY_WIFI_DEVICES"
         android:usesPermissionFlags="neverForLocation" />
 
+     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+
     <attribution android:tag="null" android:label="@string/null_attribution_label" />
 
     <!-- %%INSERT_FEATURES -->

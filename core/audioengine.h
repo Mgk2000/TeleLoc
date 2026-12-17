@@ -75,7 +75,7 @@ public:
     explicit AudioWorker(QObject *parent = nullptr);
     ~AudioWorker();
 
-    void initAudio(const QString &targetIp);
+    void initAudio(const QString &targetIp, const QString &localBindIp = QString());
     void startAudio();
     void stopAudio(bool isFinalStop);
 
@@ -151,7 +151,7 @@ private:
     uint16_t m_txSeq = 0;
     uint16_t m_rxLastSeq = 0;
     bool m_rxSeqInitialized = false;
-
+    QString m_localBindIp;
 };
 
 class AudioEngine : public QObject
@@ -162,7 +162,7 @@ public:
     explicit AudioEngine(QObject *parent = nullptr);
     ~AudioEngine();
 
-    Q_INVOKABLE void startRecording(const QString &targetIp);
+    Q_INVOKABLE void startRecording(const QString &targetIp, const QString &localBindIp = QString());
     Q_INVOKABLE void stop();
     Q_INVOKABLE void startWriteToFile();
     Q_INVOKABLE void stopWriteToFile();
@@ -187,7 +187,6 @@ public:
     Q_INVOKABLE void setNotch(bool bn);
     Q_INVOKABLE void setPreventWhistle(bool bn);
     Q_INVOKABLE void setFilter1(bool b);
-
     void sendLevels();
     void updateRemoteLevels(int, int);
     void requestRemoteLevels();

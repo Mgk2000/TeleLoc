@@ -93,8 +93,9 @@ public:
     Q_INVOKABLE bool devIsTablet() { return isTablet; }
     Q_INVOKABLE void masterStartRecording();
     Q_INVOKABLE void masterStopRecording();
-    Q_INVOKABLE QString getMyIp();
+    Q_INVOKABLE QString getMyIp(int);
     Q_INVOKABLE void setRemoteMicLevel(int level);
+    Q_INVOKABLE void connectWifiDirect();
     void setRemoteSpeakerLevel(int level);
     void sendCtrlUdp(const QJsonObject &obj, const QString &targetIp = QString(), int repeat = 1);
 
@@ -135,7 +136,7 @@ signals:
     void serviceAlive(bool);
     void showTcpErr(const QString &s);
     void showLocalTcpPing(const QString &);
-
+    void myIpsChanged();
 private slots:
     void onNewConnection();
     void onReadyTcpRead();
@@ -144,7 +145,7 @@ private slots:
     void onRingRead();
     void sendDiscovery();
     void onReadyCtrlUdpRead();
-
+    void onReadyP2pUdpRead();
 private:
     // --- Платформенные методы (реализуются в networkengine_android.cpp / networkengine_desktop.cpp) ---
     void initPlatformNetwork();
@@ -173,7 +174,7 @@ private:
     void setNetType(int _netType);
     void updateUsersList();
     bool bindSocketToWiFi(QAbstractSocket *socket, int netType);
-
+    void tickWifiDirectP2p();
     QTcpServer *tcpServer = nullptr;
     QTcpSocket *tcpClientSocket = nullptr;
     QUdpSocket *udpSocket = nullptr;
@@ -193,7 +194,9 @@ private:
     quint32 m_ctrlMsgSeq = 0;
     QString m_lastCtrlSender;
     quint32 m_lastCtrlMsgId = 0;
-
+    QString m_lastP2pIp;
+    QUdpSocket *p2pUdpSocket = nullptr;
+    const quint16 P2P_UDP_PORT = 45454;
 };
 
 class UsersModel : public QAbstractListModel

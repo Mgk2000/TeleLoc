@@ -29,7 +29,9 @@ ApplicationWindow {
     property string callingColor: "#008800"
     property bool chatVisible: false
     property bool developer: netEngine.isDeveloper()
-    property string myip : netEngine.getMyIp()
+    property string myIpLocal : netEngine.getMyIp(0)
+    property string myIpSpot : netEngine.getMyIp(1)
+    property string myIpDirect : netEngine.getMyIp(2)
     property string lastpingtime : "00:00:00"
     property bool servicealive : false
     property string tcppingtime : "00:00:00"
@@ -94,6 +96,7 @@ ApplicationWindow {
         function onShowLocalTcpPing(s) {
             tcppingtime = s
         }
+        //onMyIpsChanged: myIpDirect = netEngine.getMyIp(2)
     }
 
 
@@ -213,7 +216,7 @@ ApplicationWindow {
 
                             Text {
                                 //text: isAlive ? "В сети (Доступен p2p)" : "Не в сети"
-                                text: ipLocal + " - " + lastPing
+                                text: ipLocal + " - " + ipSpot + " - " + ipDirect + " - " + lastPing
                                 font.pixelSize: 13
                                 color: isAlive ? "#0fa958" : "#555555"
                                 Layout.fillWidth: true
@@ -287,7 +290,7 @@ ApplicationWindow {
                         id : lastping
                         width : 250
                         x: settingsButton.right
-                        text: myip + " - " +lastpingtime + " - " + tcppingtime
+                        text: myIpLocal + " - " + myIpSpot + " - " +myIpDirect + " - " +lastpingtime + " - " + tcppingtime
                         color: "#00dd00"
                         font.pixelSize: 14
                         horizontalAlignment: Text.AlignHCenter
@@ -428,7 +431,7 @@ ApplicationWindow {
 
                         CallNetButton {
                             isTablet: netEngine.devIsTablet()
-                            enabled: peerPageRoot.peerIpLocal !== ""
+                            enabled: peerPageRoot.peerIpLocal !== "" && myIpLocal !== ""
                             text: "Локалка"
                             icon.source: "icon/Lan.svg"
                             activeColor: "#2e7d32"
@@ -452,7 +455,7 @@ ApplicationWindow {
                             activeColor: "#0277bd"
                             pressedColor: "#0f547a"
                             activeBorderColor: "#03a9f4"
-
+                            enabled: peerPageRoot.peerIpSpot !== "" && myIpSpot !== ""
                             onClicked: {
                                 customCallScreen.callerName = peerPageRoot.peerName
                                 customCallScreen.callNetType = 1
@@ -470,6 +473,7 @@ ApplicationWindow {
                             activeColor: "#6a1b9a"
                             pressedColor: "#4a148c"
                             activeBorderColor: "#9c27b0"
+                            enabled: peerPageRoot.peerIpDirect !== "" && myIpDirect !== ""
 
                             onClicked: {
                                 customCallScreen.callerName = peerPageRoot.peerName
@@ -479,6 +483,10 @@ ApplicationWindow {
                                 customCallScreen.speakerLevel = audioEngine.getSpeakerLevel()
                                 customCallScreen.open()
                             }
+                            onPressAndHold: {
+                                netEngine.connectWifiDirect()
+                            }
+
                         }
 
                         CallNetButton {

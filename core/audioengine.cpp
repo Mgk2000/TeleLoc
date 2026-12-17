@@ -57,7 +57,7 @@ AudioEngine::~AudioEngine()
     m_workerThread.wait();
 }
 
-void AudioEngine::startRecording(const QString &targetIp)
+void AudioEngine::startRecording(const QString &targetIp, const QString &localBindIp)
 {
     saveAudio();
     lastUdpReceive = QDateTime::currentMSecsSinceEpoch();
@@ -69,10 +69,10 @@ void AudioEngine::startRecording(const QString &targetIp)
     speakSecs = 0;
     speakerTimer.start();
 
-    QMetaObject::invokeMethod(m_worker, [this, targetIp]() {
-        m_worker->initAudio(targetIp);
-        m_worker->startAudio();
-    }, Qt::QueuedConnection);
+    QMetaObject::invokeMethod(m_worker, [this, targetIp, localBindIp]() {
+            m_worker->initAudio(targetIp, localBindIp);
+            m_worker->startAudio();
+        }, Qt::QueuedConnection);
 }
 
 void AudioEngine::stop()
@@ -227,11 +227,10 @@ void AudioWorker::restartAudioOnError()
 {
     if (m_targetIp.isEmpty()) return;
     QString savedIp = m_targetIp;
-    qWarning() << "@@@ [Oboe] Перезапуск аудиопотоков после ErrorDisconnected...";
-    initAudio(savedIp);
+    QString savedBindIp = m_localBindIp;
+    initAudio(savedIp, savedBindIp);
     startAudio();
 }
-
 void AudioEngine::setSpeakerLevel(int level, bool save, bool remoteToo)
 {
     if (remoteToo && netEngine)
@@ -439,30 +438,33 @@ void AudioWorker::encodeAndSendFrame(int16_t *frame, int sampleCount)
     }
 }
 
-void AudioWorker::initAudio(const QString &targetIp)
+void AudioWorker::initAudio(const QString &targetIp, const QString &localBindIp)
 {
-    qWarning() <<  "@@@sound AudioWorker::initAudio" << targetIp;
     stopAudio(false);
     m_targetIp = targetIp;
+    m_localBindIp = localBindIp;
     lastUdpReceive = QDateTime::currentMSecsSinceEpoch();
-
-    m_sampleCounter = 0;
-    m_x1 = m_x2 = m_y1 = m_y2 = 0.0f;
     m_txSeq = 0;
     m_rxLastSeq = 0;
     m_rxSeqInitialized = false;
+    m_sampleCounter = 0;
+    m_x1 = m_x2 = m_y1 = m_y2 = 0.0f;
 
     m_udpReceiver = new QUdpSocket(this);
-    m_udpReceiver->bind(QHostAddress::AnyIPv4, 28002,
+    QHostAddress bindAddr = !m_localBindIp.isEmpty() ? QHostAddress(m_localBindIp) : QHostAddress::AnyIPv4;
+    m_udpReceiver->bind(bindAddr, 28002,
                         QAbstractSocket::ShareAddress | QAbstractSocket::ReuseAddressHint);
     connect(m_udpReceiver, &QUdpSocket::readyRead, this, &AudioWorker::onReadyReadUdp);
 
     m_udpSender = new QUdpSocket(this);
+    if (!m_localBindIp.isEmpty()) {
+        m_udpSender->bind(QHostAddress(m_localBindIp), 0);
+    }
+
     freeOpus();
     initOpus();
     initPlatformAudio();
 }
-
 void AudioWorker::startAudio()
 {
     bytesSendinSec = 0;

@@ -7,6 +7,7 @@
 #include <QDebug>
 #include <QThread>
 #include <QQuickWindow>
+#include <QNetworkInterface>
 
 bool developer = false;
 bool isTablet = false;
@@ -24,6 +25,15 @@ NetworkEngine::NetworkEngine(QGuiApplication *_app, QObject *parent)
     connect(tcpServer, &QTcpServer::newConnection, this, &NetworkEngine::onNewConnection);
     tcpServer->listen(QHostAddress::Any, 28000);
 
+    p2pUdpSocket = new QUdpSocket(this);
+/*    if (p2pUdpSocket->bind(QHostAddress::AnyIPv4, P2P_UDP_PORT,
+                           QAbstractSocket::ShareAddress | QAbstractSocket::ReuseAddressHint)) {*/
+    if ( p2pUdpSocket->bind(P2P_UDP_PORT, QUdpSocket::ShareAddress)) {
+
+        qDebug() << "@@@udp p2pUdpSocket bound";
+        connect(p2pUdpSocket, &QUdpSocket::readyRead, this, &NetworkEngine::onReadyP2pUdpRead);
+    } else
+        qWarning() << "@@@udp p2pUdpSocket NOT bound";
     ctrlUdpSocket = new QUdpSocket(this);
     if (ctrlUdpSocket->bind(QHostAddress::AnyIPv4, CTRL_UDP_PORT,
                             QAbstractSocket::ShareAddress | QAbstractSocket::ReuseAddressHint)) {
@@ -187,7 +197,9 @@ void NetworkEngine::sendDataByUdp(const QByteArray &data, const QString &targetI
 {
     const quint16 udpPort = 28001;
     QUdpSocket socket;
-    bindSocketToWiFi(&socket, callInfo.netType);
+    if (callInfo.netType == 2 && !m_users.isEmpty() && !m_users[0].ip[2].isEmpty()) {
+        socket.bind(QHostAddress(m_users[0].ip[2]), 0);
+    }
 
     for (int i = 0; i < 3; ++i) {
         if (callInfo.state == CallInfo::idle) return;
@@ -220,8 +232,18 @@ void NetworkEngine::sendCtrlUdp(const QJsonObject &obj, const QString &targetIp,
     QJsonObject packetObj = obj;
     packetObj["msgId"] = static_cast<qint64>(++m_ctrlMsgSeq);
     QByteArray data = QJsonDocument(packetObj).toJson(QJsonDocument::Compact);
-
     QHostAddress addr(ip);
+
+    if (ip.startsWith("192.168.49.") && !m_users.isEmpty() && !m_users[0].ip[2].isEmpty()) {
+        QUdpSocket p2pSock;
+        p2pSock.bind(QHostAddress(m_users[0].ip[2]), 0);
+        for (int i = 0; i < repeat; ++i) {
+            p2pSock.writeDatagram(data, addr, P2P_UDP_PORT);
+            qWarning() << "@@@udp sendCtrlUdp" << addr << P2P_UDP_PORT << data;
+        }
+        return;
+    }
+
     for (int i = 0; i < repeat; ++i) {
         ctrlUdpSocket->writeDatagram(data, addr, CTRL_UDP_PORT);
     }
@@ -365,7 +387,8 @@ void NetworkEngine::parseIncomingSyncData(const QByteArray &data, const QString 
         playStop();
         setCallingState(CallInfo::speaking);
         callInfo.useOpus = !m_users.isEmpty() && m_users[0].android && isUserAndroid(name);
-        audioEngine->startRecording(callInfo.ip);
+        QString localBindIp = (callInfo.netType == 2 && !m_users.isEmpty()) ? m_users[0].ip[2] : QString();
+        audioEngine->startRecording(callInfo.ip, localBindIp);
         emit callAccepted();
         audioEngine->setRemoteMicLevel(obj["mic_level"].toInt());
         audioEngine->setRemoteSpeakerLevel(obj["speaker_level"].toInt());
@@ -403,7 +426,71 @@ void NetworkEngine::parseIncomingSyncData(const QByteArray &data, const QString 
     } else if (type == "ping_abonent") {
         lastUdpReceive = QDateTime::currentMSecsSinceEpoch();
         //qDebug() << "@@@ ping_abonent";
+    } else if (type == "p2p_discovery") {
+        // Выполняется на МАСТЕРЕ (192.168.49.1): регистрируем/обновляем клиента
+        QString clientIp2 = obj["ip2"].toString();
+        if (clientIp2.isEmpty()) clientIp2 = senderIpStr;
+        bool isAndr = obj["android"].toBool(true);
+
+        bool found = false;
+        for (int i = 1; i < m_users.size(); ++i) {
+            if (m_users[i].name == name) {
+                m_users[i].ip[2] = clientIp2;
+                m_users[i].lastPing = QDateTime::currentMSecsSinceEpoch();
+                m_users[i].android = isAndr;
+                found = true;
+                break;
+            }
+        }
+        if (!found && !name.isEmpty()) {
+            UserInfo u;
+            u.name = name;
+            u.ip[2] = clientIp2;
+            u.lastPing = QDateTime::currentMSecsSinceEpoch();
+            u.android = isAndr;
+            m_users.append(u);
+        }
+        savePeersToConfig();
+        usersModel->setUsers(m_users);
+        emit peerListChanged();
+
+        // Сразу же отдаём клиенту актуальный список участников P2P-группы
+        tickWifiDirectP2p();
+
+    } else if (type == "p2p_peers_sync") {
+        // Выполняется на КЛИЕНТЕ (192.168.49.x): обновляем копию таблицы от Мастера
+        QJsonArray arr = obj["peers"].toArray();
+        qint64 now = QDateTime::currentMSecsSinceEpoch();
+        for (int k = 0; k < arr.size(); ++k) {
+            QJsonObject p = arr.at(k).toObject();
+            QString pName = p["name"].toString();
+            QString pIp2 = p["ip2"].toString();
+            if (pName.isEmpty() || pName == m_users[0].name) continue;
+
+            bool found = false;
+            for (int i = 1; i < m_users.size(); ++i) {
+                if (m_users[i].name == pName) {
+                    m_users[i].ip[2] = pIp2;
+                    m_users[i].lastPing = now;
+                    m_users[i].android = p["android"].toBool(true);
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                UserInfo u;
+                u.name = pName;
+                u.ip[2] = pIp2;
+                u.lastPing = now;
+                u.android = p["android"].toBool(true);
+                m_users.append(u);
+            }
+        }
+        savePeersToConfig();
+        usersModel->setUsers(m_users);
+        emit peerListChanged();
     }
+
 
 }
 void NetworkEngine::startAudioCall(const QString &name, int netType)
@@ -423,7 +510,12 @@ void NetworkEngine::startAudioCall(const QString &name, int netType)
     sendCallByTcp(targetIp, netType, 28501);
     callInfo.attempts++;
     sendCallByTcp(targetIp, netType, 28000);*/
-    sendDataByUdp(getCallData(netType, 28001, false), targetIp);
+    if (netType == 2) {
+        QJsonObject callObj = QJsonDocument::fromJson(getCallData(netType, CTRL_UDP_PORT, false)).object();
+        sendCtrlUdp(callObj, "192.168.49.255" /*targetIp*/, 3);
+    } else {
+        sendDataByUdp(getCallData(netType, 28001, false), targetIp);
+    }
 
     if (callInfo.state == CallInfo::idle) return;
     callInfo.ip = targetIp;
@@ -660,6 +752,24 @@ void NetworkEngine::onReadyUdpRead()
         }
     }
 }
+void NetworkEngine::onReadyP2pUdpRead()
+{
+    qDebug() << "================onReadyUdpRead";
+
+    if (!p2pUdpSocket) return;
+    while (p2pUdpSocket->hasPendingDatagrams()) {
+        QByteArray datagram;
+        datagram.resize(static_cast<int>(p2pUdpSocket->pendingDatagramSize()));
+        QHostAddress senderHost;
+        p2pUdpSocket->readDatagram(datagram.data(), datagram.size(), &senderHost);
+
+        QString ip = senderHost.toString().toLower();
+        if (ip.startsWith("::ffff:")) ip.remove("::ffff:");
+        parseIncomingSyncData(datagram, ip);
+        qWarning() << "@@@udp onReadyP2pUdpRead" << QString(datagram);
+
+    }
+}
 
 void NetworkEngine::debugUsers()
 {
@@ -684,6 +794,14 @@ void NetworkEngine::stopRemoteService()
 }
 
 void NetworkEngine::debugMsg(const QString &s) { emit messageReceived("Dbg", s); }
+void NetworkEngine::updateUsersList()
+{
+    readJsonConfig();
+    getConfig(false);
+    tickWifiDirectP2p();
+    usersModel->setUsers(m_users);
+    discoveryPing();
+}
 
 void CallInfo::setState(State _state)
 {
@@ -703,14 +821,6 @@ void NetworkEngine::setNetType(int _netType)
 {
     callInfo.netType = _netType;
     emit setActiveNetType(_netType);
-}
-
-void NetworkEngine::updateUsersList()
-{
-    readJsonConfig();
-    getConfig(false);
-    usersModel->setUsers(m_users);
-    discoveryPing();
 }
 
 bool NetworkEngine::activeNetType() { return callInfo.netType; }
@@ -739,54 +849,119 @@ void NetworkEngine::masterStopRecording()
     sendTCP(obj);
 }
 
-QString NetworkEngine::getMyIp()
+QString NetworkEngine::getMyIp( int netType)
 {
-    return m_users.isEmpty() ? "" : m_users[0].ip[0];
+    return m_users.isEmpty() ? "" : m_users[0].ip[netType];
 }
 bool NetworkEngine::isUserAndroid(const QString &name) const
 {
-for (int i = 1; i < m_users.count(); i++) {
-if (m_users[i].name == name) return m_users[i].android;
-}
-return true;
+    for (int i = 1; i < m_users.count(); i++) {
+        if (m_users[i].name == name) return m_users[i].android;
+    }
+    return true;
 }
 void NetworkEngine::autoAcceptCall()
 {
-acceptAudioCall(callInfo.name, callInfo.netType);
+    acceptAudioCall(callInfo.name, callInfo.netType);
 }
 void NetworkEngine::closeCallDialog()
 {
-setCallingState(CallInfo::idle);
-emit callStopped();
+    setCallingState(CallInfo::idle);
+    emit callStopped();
 }
+void NetworkEngine::connectWifiDirect()
+{
+    QJsonObject obj;
+    obj["type"] = "connect_wifi_direct";
+    sendCommandToTeleLocService(0, obj);
+}
+void NetworkEngine::tickWifiDirectP2p()
+{
+    if (m_users.isEmpty()) return;
+
+    // 1. Ищем локальный адрес 192.168.49.x среди всех сетевых интерфейсов (работает и на Android, и на ПК)
+    QString p2pIp;
+    for (const QHostAddress &addr : QNetworkInterface::allAddresses()) {
+        if (!addr.isLoopback() && addr.protocol() == QAbstractSocket::IPv4Protocol) {
+            QString ip = addr.toString();
+            if (ip.startsWith("192.168.49.")) {
+                p2pIp = ip;
+                break;
+            }
+        }
+    }
+
+    if (m_users[0].ip[2] != p2pIp) {
+        m_users[0].ip[2] = p2pIp;
+        savePeersToConfig();
+        emit myIpsChanged();
+    }
+
+    if (p2pIp.isEmpty()) return;
+
+    // 2. Если мы КЛИЕНТ (192.168.49.x, где x != 1) — шлём свой discovery строго Мастеру на 192.168.49.1
+    if (p2pIp != "192.168.49.1") {
+        QJsonObject obj;
+        obj["type"] = "p2p_discovery";
+        obj["name"] = m_users[0].name;
+        obj["ip2"] = p2pIp;
+        obj["android"] = m_users[0].android;
+        sendCtrlUdp(obj, "192.168.49.1", 1);
+    } else {
+        // 3. Если мы МАСТЕР (192.168.49.1) — рассылаем актуальную таблицу пиров всем активным P2P-клиентам
+        QJsonArray peersArr;
+        for (int i = 0; i < m_users.size(); ++i) {
+            if (!m_users[i].ip[2].isEmpty()) {
+                QJsonObject p;
+                p["name"] = m_users[i].name;
+                p["ip2"] = m_users[i].ip[2];
+                p["lastPing"] = m_users[i].lastPing;
+                p["android"] = m_users[i].android;
+                peersArr.append(p);
+            }
+        }
+        QJsonObject syncObj;
+        syncObj["type"] = "p2p_peers_sync";
+        syncObj["name"] = m_users[0].name;
+        syncObj["peers"] = peersArr;
+
+        for (int i = 1; i < m_users.size(); ++i) {
+            const QString &clientIp = m_users[i].ip[2];
+            if (!clientIp.isEmpty() && clientIp != "192.168.49.1") {
+                sendCtrlUdp(syncObj, clientIp, 1);
+            }
+        }
+    }
+}
+
 bool UserInfo::isAlive() const
 {
-return true || QDateTime::currentMSecsSinceEpoch() - lastPing < 600000;
+    return true || QDateTime::currentMSecsSinceEpoch() - lastPing < 600000;
 }
 bool UserInfo::isSleeping() const
 {
-return QDateTime::currentMSecsSinceEpoch() - lastPing > 20000;
+    return QDateTime::currentMSecsSinceEpoch() - lastPing > 20000;
 }
 bool NetworkEngine::bindSocketToWiFi(QAbstractSocket *socket, int netType)
 {
-Q_UNUSED(socket);
-Q_UNUSED(netType);
-return true;
+    Q_UNUSED(socket);
+    Q_UNUSED(netType);
+    return true;
 }
 void saveConfig()
 {
-QFile writeFile(configName());
-if (writeFile.open(QIODevice::WriteOnly)) {
-writeFile.write(QJsonDocument(jsonConfig).toJson(QJsonDocument::Compact));
-writeFile.close();
-}
+    QFile writeFile(configName());
+    if (writeFile.open(QIODevice::WriteOnly)) {
+        writeFile.write(QJsonDocument(jsonConfig).toJson(QJsonDocument::Compact));
+        writeFile.close();
+    }
 }
 void saveConfig(const QString &parm, const QJsonObject &obj)
 {
-jsonConfig[parm] = obj;
-saveConfig();
+    jsonConfig[parm] = obj;
+    saveConfig();
 }
 void debugConfig()
 {
-qDebug().noquote() << "@@@conf" << QString(QJsonDocument(jsonConfig).toJson(QJsonDocument::Indented));
+    qDebug().noquote() << "@@@conf" << QString(QJsonDocument(jsonConfig).toJson(QJsonDocument::Indented));
 }

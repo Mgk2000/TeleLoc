@@ -45,6 +45,11 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.time.Instant;
+import android.net.wifi.WpsInfo;
+import android.net.wifi.p2p.WifiP2pConfig;
+import android.net.wifi.p2p.WifiP2pDevice;
+import android.net.wifi.p2p.WifiP2pDeviceList;
+import android.net.wifi.p2p.WifiP2pManager;
 
 public class TeleLocService extends android.app.Service {
     private static final String TAG = "TeleLocService";
@@ -92,6 +97,8 @@ public class TeleLocService extends android.app.Service {
     private long lastCallTime = 0;
     private String lastHandledCaller = "";
     public int cnt = 0;
+    private WifiP2pManager p2pManager;
+    private WifiP2pManager.Channel p2pChannel;
 
     public synchronized void readJsonConfig() {
         try {
@@ -234,6 +241,8 @@ private void excludeUserDups(int ind) {
             configPath = deviceProtectedContext.getFilesDir().getAbsolutePath() + "/teleloc.conf";
 
             bindServiceToWiFi();
+            initWifiDirect();
+
             readConfig();
             createMyUser();
 
@@ -391,7 +400,10 @@ private void excludeUserDups(int ind) {
                 readConfig();
                 configObj.put("local_tcp_ping", Instant.now().getEpochSecond() );
                 saveConfig();
+            } else if ("connect_wifi_direct".equals(type)) {
+                connectWifiDirect();
             }
+
         } catch (JSONException jsonEx) {
             Log.e(TAG, "@@@Ошибка парсинга TCP JSON: " + jsonEx.getMessage());
         }
@@ -436,13 +448,6 @@ private void startSendDiscovery() {
                     targetIps.add("192.168.43.255");
                     targetIps.add("192.168.137.255");
                 }
-                if (!currentIps[2].isEmpty()) {
-                    if (!"192.168.49.1".equals(currentIps[2])) targetIps.add("192.168.49.1");
-                    if (!"192.168.49.128".equals(currentIps[2])) targetIps.add("192.168.49.128");
-                    if (!"192.168.49.129".equals(currentIps[2])) targetIps.add("192.168.49.129");
-                    if (!"192.168.49.130".equals(currentIps[2])) targetIps.add("192.168.49.130");
-                }
-
                 if (!targetIps.isEmpty()) {
                     try (DatagramSocket socket = new DatagramSocket()) {
                         socket.setBroadcast(true);
@@ -821,4 +826,108 @@ public void triggerFullScreenCall(String callStr) {
     public IBinder onBind(Intent intent) {
         return null;
     }
+private void initWifiDirect() {
+    p2pManager = (WifiP2pManager) getSystemService(Context.WIFI_P2P_SERVICE);
+    if (p2pManager != null) {
+        p2pChannel = p2pManager.initialize(this, getMainLooper(), null);
+    }
+}
+
+public void connectWifiDirect() {
+    if (p2pManager == null || p2pChannel == null) {
+        initWifiDirect();
+    }
+    if (p2pManager == null || p2pChannel == null) return;
+
+    try {
+        // 1. Запускаем поиск устройств Wi-Fi Direct
+        p2pManager.discoverPeers(p2pChannel, new WifiP2pManager.ActionListener() {
+            @Override
+            public void onSuccess() {
+                Log.d(TAG, "@@@ [Wi-Fi Direct] Поиск пиров запущен...");
+                // 2. Через 2 секунды запрашиваем список найденных устройств и подключаемся к первому
+                new Handler(Looper.getMainLooper()).postDelayed(() -> requestAndConnectFirstPeer(), 2000);
+            }
+
+            @Override
+            public void onFailure(int reason) {
+                Log.w(TAG, "@@@ [Wi-Fi Direct] Не удалось запустить поиск (код " + reason + ")");
+            }
+        });
+    } catch (SecurityException se) {
+        Log.e(TAG, "@@@ [Wi-Fi Direct] Нет разрешений (Location / Nearby Wi-Fi): " + se.getMessage());
+    }
+}
+
+private void requestAndConnectFirstPeer() {
+    if (p2pManager == null || p2pChannel == null) return;
+    try {
+        p2pManager.requestPeers(p2pChannel, new WifiP2pManager.PeerListListener() {
+            @Override
+            public void onPeersAvailable(WifiP2pDeviceList peersList) {
+                if (peersList == null || peersList.getDeviceList().isEmpty()) {
+                    Log.w(TAG, "@@@ [Wi-Fi Direct] Устройства рядом не найдены");
+                    return;
+                }
+                // Берём первое доступное устройство из списка
+                WifiP2pDevice targetDevice = peersList.getDeviceList().iterator().next();
+                WifiP2pConfig config = new WifiP2pConfig();
+                config.deviceAddress = targetDevice.deviceAddress;
+                config.wps.setup = WpsInfo.PBC; // Подключение по кнопке без PIN-кода
+
+                p2pManager.connect(p2pChannel, config, new WifiP2pManager.ActionListener() {
+                    @Override
+                    public void onSuccess() {
+                        Log.d(TAG, "@@@ [Wi-Fi Direct] Запрос на подключение отправлен к: " + targetDevice.deviceName);
+                    }
+
+                    @Override
+                    public void onFailure(int reason) {
+                        Log.w(TAG, "@@@ [Wi-Fi Direct] Ошибка подключения (код " + reason + ")");
+                    }
+                });
+            }
+        });
+    } catch (SecurityException se) {
+        Log.e(TAG, "@@@ [Wi-Fi Direct] Нет разрешений: " + se.getMessage());
+    }
+}
+
+public void startWifiDirectDiscovery() {
+    if (p2pManager == null || p2pChannel == null) return;
+    try {
+        p2pManager.discoverPeers(p2pChannel, new WifiP2pManager.ActionListener() {
+            @Override
+            public void onSuccess() {
+                Log.d(TAG, "@@@ [Wi-Fi Direct] Поиск устройств запущен");
+            }
+            @Override
+            public void onFailure(int reason) {
+                Log.w(TAG, "@@@ [Wi-Fi Direct] Ошибка поиска: " + reason);
+            }
+        });
+    } catch (SecurityException se) {
+        Log.e(TAG, "@@@ [Wi-Fi Direct] Нет разрешений: " + se.getMessage());
+    }
+}
+
+public void createWifiDirectGroup() {
+    if (p2pManager == null || p2pChannel == null) return;
+    try {
+        // Создаём автономную P2P-группу: этот телефон станет точкой доступа с IP 192.168.49.1
+        p2pManager.createGroup(p2pChannel, new WifiP2pManager.ActionListener() {
+            @Override
+            public void onSuccess() {
+                Log.d(TAG, "@@@ [Wi-Fi Direct] Группа создана (мой IP 192.168.49.1)");
+            }
+            @Override
+            public void onFailure(int reason) {
+                Log.w(TAG, "@@@ [Wi-Fi Direct] Ошибка создания группы: " + reason);
+            }
+        });
+    } catch (SecurityException se) {
+        Log.e(TAG, "@@@ [Wi-Fi Direct] Нет разрешений: " + se.getMessage());
+    }
+}
+
 }
