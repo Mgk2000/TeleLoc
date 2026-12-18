@@ -50,11 +50,13 @@ import android.net.wifi.p2p.WifiP2pConfig;
 import android.net.wifi.p2p.WifiP2pDevice;
 import android.net.wifi.p2p.WifiP2pDeviceList;
 import android.net.wifi.p2p.WifiP2pManager;
-
+import java.net.InterfaceAddress;
+import android.app.ActivityManager;
+import android.os.Process;
+import android.net.Uri;
 public class TeleLocService extends android.app.Service {
     private static final String TAG = "TeleLocService";
     private static TeleLocService instance = null;
-
     public static TeleLocService getInstance() { return instance; }
 
     private static class UserInfo {
@@ -65,7 +67,6 @@ public class TeleLocService extends android.app.Service {
 
         public void setName(String newName) { this.name = newName; }
     }
-
     private JSONObject configObj = new JSONObject();
     private final List<UserInfo> users = Collections.synchronizedList(new ArrayList<>());
 
@@ -378,36 +379,34 @@ private void excludeUserDups(int ind) {
             }
         }
     }
-
-    private void handleTcpMessage(String message) {
-        try {
-            JSONObject obj = new JSONObject(message);
-            String type = obj.optString("type");
-            if ("incoming_call".equals(type)) {
-                saveCall(obj);
-                triggerFullScreenCall(message);
-                sendToCpp(1, message);
-            } else if ("set_name".equals(type)) {
-                readConfig();
-                String newName = obj.optString("name");
-                synchronized (users) {
-                    if (!users.isEmpty()) users.get(0).setName(newName);
-                }
-                saveConfig();
-            } else if ("synchronize_config".equals(type)) {
-                readConfig();
-            } else if ("local_tcp_ping".equals(type)) {
-                readConfig();
-                configObj.put("local_tcp_ping", Instant.now().getEpochSecond() );
-                saveConfig();
-            } else if ("connect_wifi_direct".equals(type)) {
-                connectWifiDirect();
+private void handleTcpMessage(String message) {
+    try {
+        JSONObject obj = new JSONObject(message);
+        String type = obj.optString("type");
+        if ("incoming_call".equals(type)) {
+            saveCall(obj);
+            triggerFullScreenCall(message);
+            sendToCpp(1, message);
+        } else if ("set_name".equals(type)) {
+            readConfig();
+            String newName = obj.optString("name");
+            synchronized (users) {
+                if (!users.isEmpty()) users.get(0).setName(newName);
             }
-
-        } catch (JSONException jsonEx) {
-            Log.e(TAG, "@@@Ошибка парсинга TCP JSON: " + jsonEx.getMessage());
+            saveConfig();
+        } else if ("synchronize_config".equals(type)) {
+            readConfig();
+        } else if ("local_tcp_ping".equals(type)) {
+            readConfig();
+            configObj.put("local_tcp_ping", Instant.now().getEpochSecond());
+            saveConfig();
+        } else if ("connect_wifi_direct".equals(type)) {
+            connectWifiDirect();
         }
+    } catch (JSONException jsonEx) {
+        Log.e(TAG, "@@@Ошибка парсинга TCP JSON: " + jsonEx.getMessage());
     }
+}
 
 private void startSendDiscovery() {
     discoveryThread = new Thread(() -> {
@@ -445,9 +444,12 @@ private void startSendDiscovery() {
                     targetIps.add("255.255.255.255");
                 }
                 if (!currentIps[1].isEmpty()) {
-                    targetIps.add("192.168.43.255");
-                    targetIps.add("192.168.137.255");
+                    String bcast = getBroadcastForIp(currentIps[1]);
+                    if (!bcast.isEmpty()) {
+                        targetIps.add(bcast);
+                    }
                 }
+
                 if (!targetIps.isEmpty()) {
                     try (DatagramSocket socket = new DatagramSocket()) {
                         socket.setBroadcast(true);
@@ -554,7 +556,7 @@ public void triggerFullScreenCall(String callStr) {
     unfreezeIntent.setPackage(getPackageName());
     sendBroadcast(unfreezeIntent);
 
-    // 2. Через 150 мс поднимаем TeleLocActivity (процесс к этому моменту уже разморожен)
+    // 2. Через 150 мс поднимаем TeleLocActivity
     new Handler(Looper.getMainLooper()).postDelayed(() -> {
         Intent callIntent = new Intent(this, TeleLocActivity.class);
         callIntent.setAction(getPackageName() + ".WAKE_UP_ACTION");
@@ -580,7 +582,7 @@ public void triggerFullScreenCall(String callStr) {
             builder.setSmallIcon(android.R.drawable.ic_menu_call)
                     .setContentTitle("Входящий вызов")
                     .setContentText("Вызывает: " + callStr)
-                    .setContentIntent(fullScreenPendingIntent) // Чтобы работал тап по самой плашке
+                    .setContentIntent(fullScreenPendingIntent)
                     .addAction(answerAction)
                     .setAutoCancel(true)
                     .setOngoing(true)
@@ -711,30 +713,56 @@ public void triggerFullScreenCall(String callStr) {
         connectivityManager.requestNetwork(request, wifiCallback);
     }
 
-    private String getLocalIpAddress(int netType) {
-        try {
-            List<NetworkInterface> interfaces = Collections.list(NetworkInterface.getNetworkInterfaces());
-            for (NetworkInterface intf : interfaces) {
-                Enumeration<InetAddress> addresses = intf.getInetAddresses();
-                while (addresses.hasMoreElements()) {
-                    InetAddress addr = addresses.nextElement();
-                    String sAddr = addr.getHostAddress();
-                    if (sAddr == null) continue;
-                    sAddr = sAddr.replace("::ffff:", "");
-                    if (sAddr.startsWith("192.168.49.")) {
-                        if (netType == 2) return sAddr;
-                    } else if (sAddr.startsWith("192.168.43.") || sAddr.startsWith("192.168.137.")) {
-                        if (netType == 1) return sAddr;
-                    } else if (sAddr.startsWith("192.168.") && netType == 0) {
-                        return sAddr;
-                    }
+private String getLocalIpAddress(int netType) {
+    try {
+        List<NetworkInterface> interfaces = Collections.list(NetworkInterface.getNetworkInterfaces());
+        for (NetworkInterface intf : interfaces) {
+            String ifName = intf.getName();
+            if (ifName == null) continue;
+
+            // Отсекаем мобильный интернет (rmnet/ccmni), оставляем только Wi-Fi, Hotspot и P2P
+            boolean isWifiLike = ifName.startsWith("wlan") || ifName.startsWith("ap")
+                    || ifName.startsWith("swlan") || ifName.startsWith("p2p");
+            if (!isWifiLike) continue;
+
+            boolean isApInterface = ifName.startsWith("ap") || ifName.startsWith("swlan");
+
+            for (InterfaceAddress ifAddr : intf.getInterfaceAddresses()) {
+                InetAddress addr = ifAddr.getAddress();
+                if (addr == null || addr.isLoopbackAddress()) continue;
+                String sAddr = addr.getHostAddress();
+                if (sAddr == null || sAddr.contains(":")) continue; // Только IPv4
+                //Log.d(TAG, "@@@ JAVA sAddr=" + ifName + "  " +sAddr);
+
+                if (sAddr.startsWith("192.168.49.")) {
+                    if (netType == 2) return sAddr;
+                } else if (isApInterface || sAddr.startsWith("10.")) {
+                    if (netType == 1) return sAddr;
+                } else if (sAddr.startsWith("192.168.")) {
+                    if (netType == 0) return sAddr;
                 }
             }
-        } catch (Exception e) {
-            Log.e(TAG, "getLocalIpAddress error: " + e.getMessage());
         }
-        return "";
+    } catch (Exception e) {
+        Log.e(TAG, "getLocalIpAddress error: " + e.getMessage());
     }
+    return "";
+}
+private String getBroadcastForIp(String localIp) {
+    if (localIp == null || localIp.isEmpty()) return "";
+    try {
+        for (NetworkInterface intf : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+            for (InterfaceAddress ifAddr : intf.getInterfaceAddresses()) {
+                if (ifAddr.getAddress() != null
+                        && localIp.equals(ifAddr.getAddress().getHostAddress())
+                        && ifAddr.getBroadcast() != null) {
+                    return ifAddr.getBroadcast().getHostAddress();
+                }
+            }
+        }
+    } catch (Exception ignored) {}
+    return "";
+}
 
     private String usersToString() {
         try {
@@ -929,5 +957,4 @@ public void createWifiDirectGroup() {
         Log.e(TAG, "@@@ [Wi-Fi Direct] Нет разрешений: " + se.getMessage());
     }
 }
-
 }

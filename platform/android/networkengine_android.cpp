@@ -8,8 +8,32 @@ QString configName()
     return "/data/user_de/0/org.qtproject.example.appTeleLoc/files/teleloc.conf";
 }
 
+static QJniObject s_p2pMulticastLock;
+
+static void acquireCppMulticastLock()
+{
+    if (s_p2pMulticastLock.isValid()) return;
+    QJniObject context = QNativeInterface::QAndroidApplication::context();
+    if (!context.isValid()) return;
+
+    QJniObject wifiManager = context.callObjectMethod(
+        "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;",
+        QJniObject::fromString("wifi").object());
+    if (!wifiManager.isValid()) return;
+
+    QJniObject lock = wifiManager.callObjectMethod(
+        "createMulticastLock", "(Ljava/lang/String;)Landroid/net/wifi/WifiManager$MulticastLock;",
+        QJniObject::fromString("TeleLocCppMulticastLock").object());
+    if (lock.isValid()) {
+        lock.callMethod<void>("setReferenceCounted", "(Z)V", false);
+        lock.callMethod<void>("acquire", "()V");
+        s_p2pMulticastLock = lock;
+    }
+}
+
 void NetworkEngine::initPlatformNetwork()
 {
+    acquireCppMulticastLock();
     bindCppProcessToWiFi();
 }
 
@@ -96,6 +120,10 @@ void NetworkEngine::bindCppProcessToWiFi()
         "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;",
         QJniObject::fromString("connectivity").object());
     if (!connManager.isValid()) return;
+    if (!m_users.isEmpty() && !m_users[0].ip[2].isEmpty()) {
+        connManager.callMethod<jboolean>("bindProcessToNetwork", "(Landroid/net/Network;)Z", nullptr);
+        return;
+    }
 
     QJniObject networks = connManager.callObjectMethod("getAllNetworks", "()[Landroid/net/Network;");
     if (!networks.isValid()) return;

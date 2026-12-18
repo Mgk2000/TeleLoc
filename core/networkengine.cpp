@@ -233,13 +233,10 @@ void NetworkEngine::sendCtrlUdp(const QJsonObject &obj, const QString &targetIp,
     packetObj["msgId"] = static_cast<qint64>(++m_ctrlMsgSeq);
     QByteArray data = QJsonDocument(packetObj).toJson(QJsonDocument::Compact);
     QHostAddress addr(ip);
-
-    if (ip.startsWith("192.168.49.") && !m_users.isEmpty() && !m_users[0].ip[2].isEmpty()) {
-        QUdpSocket p2pSock;
-        p2pSock.bind(QHostAddress(m_users[0].ip[2]), 0);
+    if (ip.startsWith("192.168.49.") && p2pUdpSocket) {
         for (int i = 0; i < repeat; ++i) {
-            p2pSock.writeDatagram(data, addr, P2P_UDP_PORT);
-            qWarning() << "@@@udp sendCtrlUdp" << addr << P2P_UDP_PORT << data;
+            p2pUdpSocket->writeDatagram(data, addr, P2P_UDP_PORT);
+            //qWarning() << "@@@udp sendCtrlUdp" << addr << P2P_UDP_PORT << data;
         }
         return;
     }
@@ -754,7 +751,7 @@ void NetworkEngine::onReadyUdpRead()
 }
 void NetworkEngine::onReadyP2pUdpRead()
 {
-    qDebug() << "================onReadyUdpRead";
+    //qDebug() << "================onReadyUdpRead";
 
     if (!p2pUdpSocket) return;
     while (p2pUdpSocket->hasPendingDatagrams()) {
@@ -766,7 +763,7 @@ void NetworkEngine::onReadyP2pUdpRead()
         QString ip = senderHost.toString().toLower();
         if (ip.startsWith("::ffff:")) ip.remove("::ffff:");
         parseIncomingSyncData(datagram, ip);
-        qWarning() << "@@@udp onReadyP2pUdpRead" << QString(datagram);
+        //qWarning() << "@@@udp onReadyP2pUdpRead" << QString(datagram);
 
     }
 }
@@ -906,6 +903,8 @@ void NetworkEngine::tickWifiDirectP2p()
         obj["name"] = m_users[0].name;
         obj["ip2"] = p2pIp;
         obj["android"] = m_users[0].android;
+        // Шлём на 192.168.49.255 (как BROADCAST_IP в рабочем примере MainWindow) + на 192.168.49.1
+        sendCtrlUdp(obj, "192.168.49.255", 1);
         sendCtrlUdp(obj, "192.168.49.1", 1);
     } else {
         // 3. Если мы МАСТЕР (192.168.49.1) — рассылаем актуальную таблицу пиров всем активным P2P-клиентам
@@ -931,6 +930,7 @@ void NetworkEngine::tickWifiDirectP2p()
                 sendCtrlUdp(syncObj, clientIp, 1);
             }
         }
+        sendCtrlUdp(syncObj, "192.168.49.255", 1);
     }
 }
 

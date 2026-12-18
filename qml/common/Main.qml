@@ -96,9 +96,11 @@ ApplicationWindow {
         function onShowLocalTcpPing(s) {
             tcppingtime = s
         }
-        //onMyIpsChanged: myIpDirect = netEngine.getMyIp(2)
+        function onMyIpsChanged() {
+            myIpDirect = netEngine.getMyIp(2)
+            myIpSpot = netEngine.getMyIp(1)
+        }
     }
-
 
     Connections {
         target: audioEngine
