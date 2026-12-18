@@ -561,7 +561,6 @@ void NetworkEngine::stopAudioCall(bool send)
 
     QString targetIp = callInfo.ip;
     if (targetIp.startsWith("::ffff:")) targetIp.remove("::ffff:");
-    if (callInfo.state == CallInfo::idle) return;
 
     if (send) {
         sendCtrlUdp(obj, targetIp, 3);
