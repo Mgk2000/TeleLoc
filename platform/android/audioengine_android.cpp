@@ -451,6 +451,12 @@ void saveAudio()
 
 void restoreAudio()
 {
+    // Гарантируем выполнение строго в главном потоке GUI (где работает QTimer и UI)
+    if (QThread::currentThread() != qApp->thread()) {
+        QMetaObject::invokeMethod(qApp, []() { restoreAudio(); }, Qt::QueuedConnection);
+        return;
+    }
+
     s_audioStateGen.fetch_add(1, std::memory_order_acq_rel);
     if (!s_isAudioStateSaved) return;
     s_isAudioStateSaved = false;
@@ -460,7 +466,7 @@ void restoreAudio()
     QJniObject am = getAndroidAudioManager();
     if (!am.isValid()) return;
 
-    // 1. Сначала возвращаем маршрутизацию и обычный режим AudioManager
+    // 1. Сначала возвращаем маршрутизацию и обычный режим AudioManager (MODE_NORMAL)
     if (QNativeInterface::QAndroidApplication::sdkVersion() >= 31) {
         if (snap.commDeviceId != -1) {
             QJniObject devicesList = am.callObjectMethod("getAvailableCommunicationDevices", "()Ljava/util/List;");
@@ -481,19 +487,21 @@ void restoreAudio()
     am.callMethod<void>("setSpeakerphoneOn", "(Z)V", static_cast<jboolean>(snap.speakerphoneOn));
     am.callMethod<void>("setMode", "(I)V", snap.mode);
 
-    // 2. Затем восстанавливаем исходные уровни громкости потоков (сразу и контрольно через 150 мс)
+    // 2. Восстанавливаем громкость сразу, через 250 мс и через 600 мс (когда HAL/Oboe полностью отпустят потоки)
     auto applyVolumes = [snap]() {
         QJniObject localAm = getAndroidAudioManager();
         if (!localAm.isValid()) return;
-        localAm.callMethod<void>("setStreamVolume", "(III)V", 0, snap.voiceVol, 0);
-        localAm.callMethod<void>("setStreamVolume", "(III)V", 2, snap.ringVol, 0);
-        localAm.callMethod<void>("setStreamVolume", "(III)V", 3, snap.musicVol, 0);
+        localAm.callMethod<void>("setMode", "(I)V", snap.mode);
+        localAm.callMethod<void>("setStreamVolume", "(III)V", 0, snap.voiceVol, 0); // STREAM_VOICE_CALL
+        localAm.callMethod<void>("setStreamVolume", "(III)V", 2, snap.ringVol, 0);  // STREAM_RING
+        localAm.callMethod<void>("setStreamVolume", "(III)V", 3, snap.musicVol, 0); // STREAM_MUSIC
         QJniEnvironment env;
         if (env->ExceptionCheck()) env->ExceptionClear();
     };
 
     applyVolumes();
-    QTimer::singleShot(150, qApp, applyVolumes);
+    QTimer::singleShot(250, qApp, applyVolumes);
+    QTimer::singleShot(600, qApp, applyVolumes);
 }
 
 void setSpeakerVolumePercentage(bool inCall, int percentage, bool)
