@@ -105,7 +105,7 @@ public class TeleLocActivity extends QtActivity {
                     | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         }
     }
-private static final long IDLE_KILL_TIMEOUT_MS = 1 * 60 * 1000L; // 1 час
+private static final long IDLE_KILL_TIMEOUT_MS = 10 * 60 * 1000L; // 1 час
 private static final String ACTION_IDLE_KILL = "org.qtproject.example.appTeleLoc.ACTION_IDLE_KILL";
 
 private final BroadcastReceiver idleKillReceiver = new BroadcastReceiver() {

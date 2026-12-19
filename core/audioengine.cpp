@@ -236,7 +236,9 @@ void AudioEngine::setSpeakerLevel(int level, bool save, bool remoteToo)
     if (remoteToo && netEngine)
         netEngine->setRemoteMicLevel(level);
     m_worker->setSpeakerLevel(level);
-    setSpeakerVolumePercentage(m_worker->isRunning(), level, true);
+    if (m_worker->isRunning()) {
+        setSpeakerVolumePercentage(true, level, true);
+    }
     if (save) saveConfigLevels(getMicLevel(), level);
 
     if (!remoteToo) emit showSpeakerLevel(level);

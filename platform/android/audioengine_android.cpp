@@ -424,6 +424,23 @@ struct AudioStateSnapshot {
     bool speakerphoneOn = false;
 };
 static AudioStateSnapshot s_savedAudio;
+static void safeSetStreamVolume(QJniObject &am, jint stream, jint vol)
+{
+    if (!am.isValid()) return;
+    jint minVol = 0;
+    if (QNativeInterface::QAndroidApplication::sdkVersion() >= 28) {
+        minVol = am.callMethod<jint>("getStreamMinVolume", "(I)I", stream);
+    }
+    jint maxVol = am.callMethod<jint>("getStreamMaxVolume", "(I)I", stream);
+    jint clamped = std::clamp(vol, minVol, maxVol);
+
+    am.callMethod<void>("setStreamVolume", "(III)V", stream, clamped, 0);
+
+    QJniEnvironment env;
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    }
+}
 
 void saveAudio()
 {
@@ -492,17 +509,20 @@ void restoreAudio()
         QJniObject localAm = getAndroidAudioManager();
         if (!localAm.isValid()) return;
         localAm.callMethod<void>("setMode", "(I)V", snap.mode);
-        localAm.callMethod<void>("setStreamVolume", "(III)V", 0, snap.voiceVol, 0); // STREAM_VOICE_CALL
-        localAm.callMethod<void>("setStreamVolume", "(III)V", 2, snap.ringVol, 0);  // STREAM_RING
-        localAm.callMethod<void>("setStreamVolume", "(III)V", 3, snap.musicVol, 0); // STREAM_MUSIC
-        QJniEnvironment env;
-        if (env->ExceptionCheck()) env->ExceptionClear();
+        safeSetStreamVolume(localAm, 0, snap.voiceVol); // STREAM_VOICE_CALL
+        safeSetStreamVolume(localAm, 2, snap.ringVol);  // STREAM_RING
+        safeSetStreamVolume(localAm, 3, snap.musicVol); // STREAM_MUSIC
+        qWarning() << "@@@sound [Restore] mode=" << snap.mode
+                   << "voice=" << snap.voiceVol
+                   << "ring=" << snap.ringVol
+                   << "music=" << snap.musicVol;
     };
 
     applyVolumes();
     QTimer::singleShot(250, qApp, applyVolumes);
     QTimer::singleShot(600, qApp, applyVolumes);
 }
+
 
 void setSpeakerVolumePercentage(bool inCall, int percentage, bool)
 {
@@ -518,16 +538,16 @@ void setSpeakerVolumePercentage(bool inCall, int percentage, bool)
             if (!localAm.isValid()) return;
             jint maxVol = localAm.callMethod<jint>("getStreamMaxVolume", "(I)I", 0);
             if (maxVol > 0) {
-                jint target = std::clamp((clampedPercent * maxVol + 50) / 100, 0, maxVol);
-                localAm.callMethod<void>("setStreamVolume", "(III)V", 0, target, 0);
+                jint target = (clampedPercent * maxVol + 50) / 100;
+                safeSetStreamVolume(localAm, 0, target);
             }
         });
     } else {
         for (jint stream : {3, 2}) {
             jint maxVol = am.callMethod<jint>("getStreamMaxVolume", "(I)I", stream);
             if (maxVol > 0) {
-                jint target = std::clamp((clampedPercent * maxVol + 50) / 100, 0, maxVol);
-                am.callMethod<void>("setStreamVolume", "(III)V", stream, target, 0);
+                jint target = (clampedPercent * maxVol + 50) / 100;
+                safeSetStreamVolume(am, stream, target);
             }
         }
     }

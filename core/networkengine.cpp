@@ -380,7 +380,7 @@ void NetworkEngine::parseIncomingSyncData(const QByteArray &data, const QString 
         audioEngine->setWriteToFile(obj.contains("write"));
         incomingCall();
     } else if (type == "accept_call") {
-        if (callInfo.state == CallInfo::speaking) return;
+        if (callInfo.state != CallInfo::outCalling) return;
         playStop();
         setCallingState(CallInfo::speaking);
         callInfo.useOpus = !m_users.isEmpty() && m_users[0].android && isUserAndroid(name);
@@ -492,6 +492,7 @@ void NetworkEngine::parseIncomingSyncData(const QByteArray &data, const QString 
 }
 void NetworkEngine::startAudioCall(const QString &name, int netType)
 {
+    saveAudio();
     audioEngine->initConfigLevels();
     callInfo.attempts = 0;
     setCallingState(CallInfo::outCalling);
@@ -619,6 +620,7 @@ void NetworkEngine::savePeersToConfig()
 
 void NetworkEngine::incomingCall()
 {
+    saveAudio();
     if (callInfo.busy()) return;
     if (!m_users.isEmpty() && m_users[0].isSleeping()) startService();
 
